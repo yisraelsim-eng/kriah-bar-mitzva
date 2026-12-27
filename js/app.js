@@ -4,11 +4,13 @@ import * as S from './store.js';
 import * as A from './audio.js';
 import * as SP from './speech.js';
 import { RATE, FPS } from './dsp.js';
+import * as M from './model.js';
+import { showSyl } from './check.js';
 
 const set = S.settings, $ = q => document.querySelector(q);
 const main = $('#main');
 const PRON_OK = 0.72;
-let D, P, recs = new Map(), secId;
+let D, P, recs = new Map(), secId, VOICE = null; // VOICE: הקלטות זמניות שבאות עם האתר
 
 // ---------- כלים ----------
 /** el('div.cls', {on..., attr}, ...children) */
@@ -43,7 +45,7 @@ function ask(title, body, buttons) {
 let wid = 0; const wait = new Map();
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 worker.onmessage = ({ data }) => { const w = wait.get(data.id); wait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.r); };
-const analyze = m => new Promise((ok, no) => { m.id = ++wid; wait.set(m.id, { ok, no }); worker.postMessage(m); });
+const analyze = m => new Promise((ok, no) => { m.id = ++wid; m.havara = set.havara; wait.set(m.id, { ok, no }); worker.postMessage(m); });
 
 const sec = () => D.sections.find(s => s.id === secId);
 const state = () => (P.sections[secId] ||= L.newState(sec()));
@@ -51,17 +53,35 @@ const saveP = () => S.saveProgress(D.id, P);
 const setS = o => { Object.assign(set, o); S.saveSettings(); };
 
 // ---------- קול המורה ----------
-const cache = new Map();
-async function teacher(v) {
-  const ref = D.verses[v].ref, r = recs.get(ref);
+const cache = new Map(), kindOf = v => D.sections.find(s => v >= s.v[0] && v <= s.v[1]).kind;
+/** מאיפה הקול לקטע: 'own' = הקלטות המורה, 'site' = ההקלטות הזמניות. לא מערבבים שני קולות בקטע אחד. */
+const voiceFor = chunk => (chunk.every(([v]) => recs.has(D.verses[v].ref)) ? 'own' : VOICE && chunk.every(([v]) => VOICE.verses[D.verses[v].ref]) ? 'site' : null);
+async function teacher(v, src) {
+  const ref = D.verses[v].ref, r = src === 'own' ? recs.get(ref) : VOICE?.verses[ref], key = src + ref;
   if (!r) return null;
-  let d = cache.get(ref);
+  let d = cache.get(key);
   if (!d || d.at !== r.at) {
-    d = { ...(await A.decode(r.blob)), at: r.at };
-    cache.set(ref, d);
+    const blob = r.blob || await fetch(`data/voice/${D.id}/${r.f}`).then(x => { if (!x.ok) throw new Error('ההקלטה לא נטענה, כדאי לבדוק את החיבור לאינטרנט'); return x.blob(); });
+    d = { ...(await A.decode(blob)), at: r.at };
+    cache.set(key, d);
     if (cache.size > 10) cache.delete(cache.keys().next().value);
   }
-  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr };
+  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: r.desc };
+}
+/** דוגמאות הטעמים של הקול הזה, תורה והפטרה בנפרד. מועברות לעובד פעם אחת. */
+const sent = new Map();
+async function bankFor(src, kind) {
+  const key = src + ':' + kind, stamp = src === 'own' ? [...recs.values()].reduce((s, r) => s + (r.desc ? r.at + 1 : 0), 0) : 1;
+  if (sent.get(key) !== stamp) {
+    const bank = [];
+    D.verses.forEach((v, i) => {
+      const r = src === 'own' ? recs.get(v.ref) : VOICE.verses[v.ref];
+      if (r?.desc && kindOf(i) === kind) r.desc.forEach((d, k) => { if (d.x && !(src === 'site' && VOICE.notes?.[v.ref]?.skip?.includes(k))) bank.push({ t: H.trope(v.units[k]).name, x: d.x, f: d.f }); });
+    });
+    if (src === 'site' && kind === 'haftara') bank.push(...VOICE.extra);
+    await analyze({ type: 'bank', key, bank }); sent.set(key, stamp);
+  }
+  return key;
 }
 const evenMarks = (v, dur) => {
   const w = v.units.map(H.durationWeight), sum = w.reduce((a, b) => a + b); let t = 0;
@@ -69,19 +89,19 @@ const evenMarks = (v, dur) => {
 };
 /** מחבר את חלקי המורה לקטע אחד. marks ביחס לתחילת הקטע. */
 async function teacherChunk(chunk) {
-  const parts = await Promise.all(chunk.map(([v]) => teacher(v)));
-  if (parts.some(p => !p)) return null;
-  const rate = parts[0].rate, hi = [], lo = [], marks = [], asr = []; let t = 0;
+  const src = voiceFor(chunk); if (!src) return null;
+  const parts = await Promise.all(chunk.map(([v]) => teacher(v, src)));
+  const rate = parts[0].rate, hi = [], lo = [], marks = [], asr = [], desc = []; let t = 0;
   chunk.forEach(([, a, b], i) => {
     const p = parts[i], s = Math.max(0, p.marks[a] - 0.04), e = Math.min(p.dur, p.marks[b + 1] + (b + 2 === p.marks.length ? 0.15 : 0.02));
     let hiPart = p.pcm.subarray(s * p.rate | 0, e * p.rate | 0);
     if (p.rate !== rate) { const src = hiPart; hiPart = Float32Array.from({ length: src.length * rate / p.rate | 0 }, (_, k) => src[k * p.rate / rate | 0]); }
     hi.push(hiPart); lo.push(p.low.subarray(s * RATE | 0, e * RATE | 0));
-    for (let k = a; k <= b; k++) { marks.push(t + p.marks[k] - s); asr.push(p.asr?.[k] ?? null); }
+    for (let k = a; k <= b; k++) { marks.push(t + p.marks[k] - s); asr.push(p.asr?.[k] ?? null); desc.push(p.desc?.[k] ?? null); }
     if (i === chunk.length - 1) marks.push(t + p.marks[b + 1] - s);
     t += e - s;
   });
-  return { pcm: A.concat(hi), rate, low: A.concat(lo), marks, asr, dur: t };
+  return { pcm: A.concat(hi), rate, low: A.concat(lo), marks, asr, desc, src, dur: t };
 }
 
 // ---------- מסך הלימוד ----------
@@ -174,7 +194,7 @@ function paint() {
   V.units.forEach(({ v, k }, i) => {
     document.querySelectorAll(`.scroller [data-u="${uid(v, k)}"], .helper [data-u="${uid(v, k)}"]`).forEach(e => {
       e.classList.toggle('good', !!R && R.marks[i] === true); e.classList.toggle('bad', !!R && R.marks[i] === false);
-      e.classList.toggle('unk', !!R && R.marks[i] === null); e.classList.toggle('sel', V.sel === i);
+      e.classList.toggle('unk', !!R && R.marks[i] === null); e.classList.toggle('sus', !!R && R.marks[i] === true && R.parts[i].sus && R.parts[i].fixed == null); e.classList.toggle('sel', V.sel === i);
     });
   });
 }
@@ -221,12 +241,72 @@ async function playStudent(only) {
 }
 
 async function asrConsent() {
-  if (set.asr !== null || !SP.supported) return;
-  const r = await ask('לבדוק גם את ההגייה?', [
-    'בדיקת ההגייה משתמשת בזיהוי הדיבור של הדפדפן. בזמן הקריאה הקול נשלח לשרתים של יצרן הדפדפן (ב-Chrome זו Google) וחוזר כטקסט.',
-    'בלי זה האתר בודק רק את המנגינה, והכול נשאר במחשב. את הבחירה אפשר לשנות בהגדרות. כדאי להחליט עם ההורים.',
-  ], [['לבדוק גם הגייה', true, 'main'], ['רק מנגינה', false]]);
-  if (r !== null) setS({ asr: r });
+  if (set.asr !== null) return;
+  const r = await ask('איך לבדוק את הקריאה?', [
+    'הבדיקה המלאה בודקת אותיות, תנועות, מקום ההטעמה, מנגינה וטעמים. היא רצה כולה במחשב הזה, והקול לא נשלח לשום מקום. צריך להוריד פעם אחת כ-200 מגה-בייט, ובינתיים אפשר ללמוד.',
+    SP.supported ? 'אפשר גם להשתמש בזיהוי הדיבור של הדפדפן: בלי הורדה, אבל פחות מדויק, והקול נשלח לשרתים של יצרן הדפדפן (ב-Chrome זו Google).' : null,
+    'את הבחירה אפשר לשנות בהגדרות. כדאי להחליט עם ההורים.',
+  ].filter(Boolean), [['בדיקה מלאה במחשב', 'local', 'main'], SP.supported && ['זיהוי של הדפדפן', 'web'], ['רק מנגינה', false]].filter(Boolean));
+  if (r !== null) setAsr(r);
+}
+
+// ---------- המודל המקומי ----------
+const MODEL = new URL('../model/', import.meta.url).href;
+let ML = { state: 'off', p: 0 }; // off | down | load | ready | err
+const mlShow = () => { const e = $('#ml'); e.replaceChildren(...mlText()); e.hidden = !e.childNodes.length; };
+function mlText() {
+  if (set.asr !== 'local') return [];
+  if (ML.state === 'down') return [el('span', {}, `מוריד את הבדיקה המלאה: ${Math.floor(ML.p * 100)}%. אפשר ללמוד בינתיים.`), el('progress', { max: 1, value: ML.p })];
+  if (ML.state === 'reload') return [el('span', {}, 'הבדיקה המלאה ירדה, ותופעל כשתעברו לקטע הבא.'), btn('להפעיל עכשיו', () => ML.go())];
+  if (ML.state === 'load') return [el('span', {}, 'מכין את הבדיקה המלאה…')];
+  if (ML.state === 'work') return [el('span', {}, `מנתח את הקלטות המורה: ${ML.i} מתוך ${ML.n}. אפשר ללמוד בינתיים.`)];
+  if (ML.state === 'err') return [el('span', {}, 'הבדיקה המלאה לא פועלת: ' + ML.e + '.'), btn('לנסות שוב', startModel)];
+  return [];
+}
+const mlSet = o => { Object.assign(ML, o); mlShow(); };
+function setAsr(v) { setS({ asr: v }); if (v === 'local') startModel(); else mlShow(); }
+async function startModel() {
+  if (['down', 'reload', 'load', 'ready', 'work'].includes(ML.state)) return;
+  try {
+    if (!globalThis.caches) throw new Error('הדפדפן לא מאפשר שמירה. צריך לפתוח את האתר בכתובת שמתחילה ב-https');
+    mlSet({ state: 'down', p: 0 });
+    if (!await M.isStored(MODEL)) { navigator.storage?.persist?.(); await M.download(MODEL, p => { if (Math.floor(p * 100) !== Math.floor(ML.p * 100)) mlSet({ p }); }); }
+    // כדי לחשב בכמה ליבות צריך טעינה אחת מחדש של הדף
+    if (!crossOriginIsolated && navigator.serviceWorker && !sessionStorage.getItem('kriah:iso')) {
+      await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; sessionStorage.setItem('kriah:iso', '1');
+      const idle = () => !V?.rec && !V?.busy && !V?.result && !TT?.rec && !TT?.busy && !TT?.marking && !A.isPlaying() && !$('#dlg').open;
+      let go = false; ML.go = () => { go = true; };
+      if (!idle()) mlSet({ state: 'reload' });
+      while (!idle() && !go) await new Promise(r => setTimeout(r, 300));
+      location.reload(); return;
+    }
+    mlSet({ state: 'load' });
+    ML.info = await analyze({ type: 'load' }); await analyze({ type: 'voice', pcm: S.loadVoice() }); mlSet({ state: 'ready' });
+    if (location.hash === '#settings') renderSettings();
+    describeRecs();
+  } catch (e) { mlSet({ state: 'err', e: e.name === 'QuotaExceededError' ? 'אין מספיק מקום פנוי בדפדפן' : e.message === 'Failed to fetch' ? 'ההורדה נקטעה' : e.message }); }
+}
+const mlReady = () => set.asr === 'local' && ['ready', 'work'].includes(ML.state);
+/** הקלטות מורה שנעשו או יובאו בלי המודל: משלימים להן גבולות מילים ותיאור, אחת אחת ברקע. */
+let describing = false;
+async function describeRecs() {
+  if (describing || !mlReady()) return; describing = true;
+  const todo = () => D.verses.findIndex(v => recs.has(v.ref) && !recs.get(v.ref).desc && !recs.get(v.ref).nodesc);
+  try {
+    let i = 0; const n = D.verses.filter(v => recs.has(v.ref) && !recs.get(v.ref).desc).length;
+    for (let v; mlReady() && (v = todo()) >= 0;) {
+      while (V?.rec || V?.busy || TT?.rec || TT?.busy) await new Promise(r => setTimeout(r, 500));
+      mlSet({ state: 'work', i: ++i, n });
+      await describeOne(v);
+    }
+  } finally { describing = false; if (ML.state === 'work') mlSet({ state: 'ready' }); }
+}
+async function describeOne(v) {
+  const vs = D.verses[v], r = recs.get(vs.ref); let o = null;
+  try { const { low } = await A.decode(r.blob); o = await analyze({ type: 'teacher', pcm: low, units: vs.units, marks: r.manual ? r.marks : null }); } catch { /* נשאר הניחוש */ }
+  if (recs.get(vs.ref) !== r) return; // הוקלט מחדש בינתיים
+  const nr = o ? { ...r, marks: o.marks, desc: o.desc } : { ...r, nodesc: true };
+  recs.set(vs.ref, nr); await S.putRec(nr);
 }
 async function toggleRecord() {
   if (V.busy) return;
@@ -239,7 +319,7 @@ async function toggleRecord() {
     await asrConsent();
     const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; });
     if (me !== V) { m.stop(); return; }
-    V.rec = { m, asr: set.asr ? SP.listen(m.track) : null };
+    V.rec = { m, asr: set.asr === 'web' ? SP.listen(m.track) : null };
     V.msg = null; V.sel = null;
   } catch (e) { me.msg = { err: e.message }; }
   me.busy = false; renderDock(); paint();
@@ -250,7 +330,10 @@ async function finishRecord() {
   try {
     const [{ blob }, heard] = await Promise.all([m.stop(), asr?.stop()]);
     const st = me.student = await A.decode(blob), t = await teacherChunk(me.chunk);
-    const cmp = await analyze({ type: 'compare', s: st.low, t: t?.low, marks: t?.marks, strict: set.strict });
+    const kind = kindOf(me.chunk[0][0]), bank = t && await bankFor(t.src, kind);
+    if (t?.src === 'site') t.skip = me.units.map(({ v, k }) => !!VOICE.notes?.[D.verses[v].ref]?.skip?.includes(k));
+    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, bank, strict: set.strict, useModel: mlReady() });
+    if (cmp.voice) S.saveVoice(cmp.voice);
     if (me !== V) return;
     if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר בהגדרות, ולקרוא קרוב אליו.' };
     else grade(cmp, heard, t);
@@ -260,23 +343,24 @@ async function finishRecord() {
 }
 
 function grade(cmp, heard, t) {
-  const units = V.units.map(x => x.u), n = units.length;
-  let pron = null;
-  if (heard?.alts.length) {
-    pron = units.map(() => ({ score: 0, heard: '' }));
-    for (const a of heard.alts) H.alignTranscript(units, a, set.havara).forEach((r, i) => { if (r.score > pron[i].score || !pron[i].heard) pron[i] = r; });
+  const units = V.units.map(x => x.u), local = cmp.pron;
+  let web = null;
+  if (!local && heard?.alts.length) {
+    web = units.map(() => ({ score: 0, heard: '' }));
+    for (const a of heard.alts) H.alignTranscript(units, a, set.havara).forEach((r, i) => { if (r.score > web[i].score || !web[i].heard) web[i] = r; });
   }
   const mel = cmp.words || null;
   const res = units.map((_, i) => {
-    const m = mel?.[i];
-    let p = pron ? pron[i].score >= PRON_OK : null, mm = m ? m.ok : null, why = null;
+    const m = mel?.[i], c = local?.[i];
+    let p = c ? c.ok : web ? web[i].score >= PRON_OK : null, mm = m && !t?.skip?.[i] ? m.ok : null, why = c?.why ?? null;
     // אם המנוע לא זיהה את המילה גם אצל המורה, אי אפשר להאשים את התלמיד
-    if (p === false && t?.asr[i] != null && t.asr[i] < PRON_OK) { p = null; why = 'teacher'; }
+    if (web && p === false && t?.asr[i] != null && t.asr[i] < PRON_OK) { p = null; why = 'teacher'; }
     if (m?.skipped) { if (p) mm = null; else { p = false; why = 'skipped'; } }
-    return { p, m: mm, why };
+    return { p, m: mm, why, sus: p !== false && !!c?.sus };
   });
   V.result = {
-    parts: res, pron, mel, line: cmp.line, marks: res.map(r => (r.p === false || r.m === false ? false : r.p || r.m ? true : null)),
+    parts: res, pron: local || web, local: !!local, warmup: cmp.warmup, mel: mel?.some(m => m.ok !== null || m.t0 !== null) ? mel : null, line: cmp.line,
+    marks: res.map(r => (r.p === false || r.m === false ? false : r.p || r.m ? true : null)),
     tm: t?.marks, asrError: heard?.error, asrEmpty: !!heard && !heard.alts.length,
   };
   V.before = structuredClone({ st: state(), words: P.words });
@@ -319,7 +403,7 @@ function changeLevel(d) {
 
 function renderDock() {
   const dock = $('#dock'); if (!dock) return;
-  const hasT = V.chunk.every(([v]) => recs.has(D.verses[v].ref)), R = V.result, playing = A.isPlaying(), kids = [];
+  const src = voiceFor(V.chunk), hasT = !!src, R = V.result, playing = A.isPlaying(), kids = [];
   if (set.view === 'scroll' && (set.help || helpHeld)) kids.push(el('div.helper', {}, V.units.flatMap(({ u, v, k }) => [el('span.w', { 'data-u': uid(v, k) }, u.p + (u.paseq ? ' ׀' : '')), ' '])));
 
   if (V.busy) kids.push(el('p.msg', {}, V.student || !V.rec ? 'רגע, בודק…' : ''));
@@ -328,10 +412,11 @@ function renderDock() {
   else if (R) kids.push(...resultView(R));
   else if (!hasT) kids.push(el('p', {}, 'לקטע הזה עוד אין הקלטה של המורה, ולכן אי אפשר לשמוע אותו או לבדוק מנגינה. ', el('a', { href: '#teacher' }, 'להקלטה או לייבוא קובץ')));
   if (V.sel != null && !V.rec && !V.busy) kids.push(detail(V.sel, hasT));
+  if (src === 'site' && !V.rec && !V.busy) for (const [v] of V.chunk) { const n = VOICE.notes?.[D.verses[v].ref]; if (n) kids.push(el('p.muted', {}, n.text)); }
 
   const o = V.outcome, good = R && o?.next;
   kids.push(el('div.row', {},
-    btn(playing ? 'עצור' : 'לשמוע את המורה', () => playTeacher(), { cls: 'big' + (!R && hasT ? ' main' : ''), key: R ? null : 'Enter', disabled: !hasT || !!V.rec || V.busy }),
+    btn(playing ? 'עצור' : src === 'site' ? 'לשמוע את ההקלטה' : 'לשמוע את המורה', () => playTeacher(), { cls: 'big' + (!R && hasT ? ' main' : ''), key: R ? null : 'Enter', disabled: !hasT || !!V.rec || V.busy }),
     btn(V.rec ? 'סיימתי לקרוא' : R ? 'לקרוא שוב' : 'לקרוא', toggleRecord, { cls: 'big rec' + (V.rec ? ' on' : ''), key: 'רווח', disabled: V.busy }),
     V.student && btn('לשמוע אותי', () => playStudent(), { cls: 'big', disabled: !!V.rec || V.busy }),
     R && btn(good ? 'לקטע הבא' : o?.move === 'down' ? 'לקטע קצר יותר' : 'להמשיך בכל זאת', () => (good || o?.move === 'down' ? next() : step(1)), { cls: 'big' + (good || o?.move === 'down' ? ' main' : ''), key: 'Enter' }),
@@ -357,7 +442,8 @@ function resultView(R) {
   }
   const move = o.pct === null ? 'פחות מחצי מהמילים נבדקו, ולכן ההתקדמות לא השתנתה.' : o.move === 'up' ? 'הקטעים מתארכים.' : o.move === 'down' ? 'נתרגל קטע קצר יותר, מהמקום שבו היה קשה.' : o.next ? 'אפשר להמשיך.' : 'כדאי לשמוע שוב את המורה ולקרוא עוד פעם.';
   out.push(el('div.row', {}, el('p.msg', {}, el('b', {}, `${ok} מתוך ${ok + bad} מילים נכונות. `), move), el('span.sp'), R.line && btn('קו המנגינה', () => { V.showLine = !V.showLine; renderDock(); }, { 'aria-pressed': String(!!V.showLine) })));
-  const notes = [bad && 'לחיצה על מילה אדומה מראה מה נשמע אחרת.', unk && `${unk} מילים באפור לא נבדקו.`, (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
+  const sus = R.parts.filter((p, i) => p.sus && p.fixed == null && R.marks[i] === true).length;
+  const notes = [bad && 'לחיצה על מילה אדומה מראה מה נשמע אחרת.', sus && 'בקו כתום: ייתכן שההטעמה בהברה הלא נכונה. כדאי להקשיב ולהשוות.', unk && `${unk} מילים באפור לא נבדקו.`, R.warmup && 'זו קריאה ראשונה, והבדיקה עוד מתרגלת לקול. מהקריאה הבאה היא תהיה מדויקת יותר.', (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
   if (notes.length) out.push(el('p.muted', {}, notes.join(' ')));
   if (V.showLine && R.line) out.push(pitchChart(R));
   say(`${ok} מתוך ${ok + bad} מילים נכונות. ${move}`);
@@ -365,7 +451,7 @@ function resultView(R) {
 }
 function reason(R) {
   const a = [];
-  if (!R.pron) a.push(!SP.supported ? 'הדפדפן הזה לא מזהה דיבור, ולכן ההגייה לא נבדקה. ב-Chrome או Edge זה אפשרי.' : !set.asr ? 'בדיקת ההגייה כבויה בהגדרות.' : R.asrError === 'network' ? 'שירות זיהוי הדיבור לא זמין כרגע, ולכן ההגייה לא נבדקה.' : R.asrError ? 'זיהוי הדיבור לא פעל, ולכן ההגייה לא נבדקה.' : 'זיהוי הדיבור לא הבין את הקריאה, ולכן ההגייה לא נבדקה.');
+  if (!R.pron) a.push(set.asr === 'local' ? 'הבדיקה המלאה עוד לא מוכנה, ולכן ההגייה לא נבדקה.' : !set.asr ? 'בדיקת ההגייה כבויה בהגדרות.' : !SP.supported ? 'הדפדפן הזה לא מזהה דיבור. בהגדרות אפשר לעבור לבדיקה המלאה.' : R.asrError === 'network' ? 'שירות זיהוי הדיבור לא זמין כרגע, ולכן ההגייה לא נבדקה.' : R.asrError ? 'זיהוי הדיבור לא פעל, ולכן ההגייה לא נבדקה.' : 'זיהוי הדיבור לא הבין את הקריאה, ולכן ההגייה לא נבדקה.');
   if (!R.mel) a.push('אין הקלטה של המורה, ולכן המנגינה לא נבדקה.');
   return a.join(' ');
 }
@@ -375,16 +461,21 @@ function detail(i, hasT) {
     if (r.fixed != null) lines.push(r.fixed ? 'סומן ידנית כנכון.' : 'סומן ידנית כטעות.');
     else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה בקריאה.');
     else {
-      if (r.p === true) lines.push('ההגייה זוהתה.');
-      if (r.p === false) lines.push(R.pron[i].heard ? `הגייה: נשמע "${R.pron[i].heard}".` : 'הגייה: המילה לא זוהתה.');
-      if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי המנוע לא מזהה את המילה הזאת גם אצל המורה.');
+      const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s > 1 && w.trope.best;
+      if (r.p === true) lines.push(c ? 'האותיות והתנועות נשמעו נכון.' : 'ההגייה זוהתה.');
+      if (c && r.p === false && r.why === 'letter') lines.push(`אותיות: האות ${c.letters.l} לא נשמעה.` + (c.heard ? ` נשמע בערך "${c.heard}".` : ''));
+      if (c && r.p === false && r.why === 'vowel') lines.push(`ניקוד: נשמע ${showSyl(u, c.vowels.k, c.vowels.got)} במקום ${showSyl(u, c.vowels.k, c.vowels.want)}.`);
+      if (r.sus) lines.push(`הטעמה: ייתכן שהודגשה ההברה הלא נכונה. צריך ${c.stress.last ? 'מלרע, בהברה האחרונה' : 'מלעיל, בהברה שלפני האחרונה'}.`);
+      if (!c && r.p === false) lines.push(R.pron[i].heard ? `הגייה: נשמע "${R.pron[i].heard}".` : 'הגייה: המילה לא זוהתה.');
+      if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי הבדיקה לא מזהה את המילה הזאת גם אצל המורה.');
       if (r.m === true) lines.push('המנגינה קרובה למורה.');
-      if (r.m === false) lines.push(`מנגינה: רחוקה מהמורה בכ-${R.mel[i].err.toFixed(1)} חצאי טונים בממוצע.`);
+      if (r.m === false && w) lines.push(`מנגינה: רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים בממוצע.` + (named ? ` היא דומה יותר ל${named} מאשר ל${H.trope(u).name}.` : ''));
+      if (r.why === 'warmup') lines.push('הגייה: עוד לא נבדקה, כי הבדיקה מתרגלת לקול.');
       if (r.p === null && r.m === null && !lines.length) lines.push('המילה לא נבדקה.');
     }
   }
   return el('div.detail', {}, el('span.wd', {}, u.p), el('span', {}, 'טעם: ', el('b', {}, H.trope(u).name)), u.k && el('span', {}, `כתוב "${u.k}" וקוראים כמו כאן`), lines.length ? el('span', {}, lines.join(' ')) : null,
-    el('span.sp'), hasT && btn('המילה אצל המורה', () => playTeacher(i)), R?.mel?.[i]?.t0 != null && btn('המילה אצלי', () => playStudent(i)),
+    el('span.sp'), hasT && btn('לשמוע את המילה', () => playTeacher(i)), R?.mel?.[i]?.t0 != null && btn('המילה אצלי', () => playStudent(i)),
     R && R.marks[i] !== true && btn('נקרא נכון, לסמן בירוק', () => fixMark(i, true)), R && R.marks[i] === true && btn('לסמן כטעות', () => fixMark(i, false)));
 }
 /** שני קווי הגובה, מימין לשמאל כמו הטקסט. */
@@ -410,13 +501,14 @@ let TT = null; // {v, rec, busy, msg, marking}
 function goVerse(v) { A.stopPlay(); TT = { v }; renderTeacher(); }
 function renderTeacher() {
   TT ||= { v: firstMissing(sec().v) ?? sec().v[0] };
-  const [a, z] = sec().v, vs = D.verses[TT.v], r = recs.get(vs.ref), total = D.verses.filter(v => recs.has(v.ref)).length;
-  const words = vs.units.flatMap((u, k) => [el('span.w', { 'data-u': uid(TT.v, k), onclick: () => r && !TT.rec && !TT.marking && playVerse(k) }, u.p + (u.paseq ? ' ׀' : '')), ' ']);
+  const [a, z] = sec().v, vs = D.verses[TT.v], r = recs.get(vs.ref), site = !r && VOICE?.verses[vs.ref], total = D.verses.filter(v => recs.has(v.ref)).length;
+  const words = vs.units.flatMap((u, k) => [el('span.w', { 'data-u': uid(TT.v, k), onclick: () => (r || site) && !TT.rec && !TT.marking && playVerse(k) }, u.p + (u.paseq ? ' ׀' : '')), ' ']);
   const idle = !TT.rec && !TT.busy && !TT.marking;
   const input = (label, k, placeholder, list) => el('label', {}, label, el('input', { type: 'text', value: set[k], placeholder, list, oninput: e => setS({ [k]: e.target.value }) }));
   main.replaceChildren(sidebar(id => { secId = id; resetView(); TT = null; A.stopPlay(); renderTeacher(); }), el('section.page', {},
     el('h2', {}, 'הקלטות המורה'),
     el('p', {}, `קוראים כל פסוק למיקרופון, בקצב שמתאים ללימוד. הוקלטו ${total} מתוך ${D.verses.length} פסוקים.`),
+    VOICE && el('p', {}, el('b', {}, 'בינתיים יש הקלטה זמנית לכל הפסוקים: '), VOICE.about, ' ', el('a', { href: 'credits.html' }, 'מקור ורישיון'), '. כל פסוק שמקליטים כאן מחליף אותה.'),
     el('div.form', {}, input('מי מקליט', 'reader', 'שם'), input('נוסח', 'nusach', 'לפי מי שמקליט', 'nus'),
       el('datalist', { id: 'nus' }, ['אשכנזי', 'אשכנזי ליטאי', 'ספרדי ירושלמי', 'מרוקאי', 'תוניסאי', 'עיראקי', 'תימני', 'פרסי', 'איטלקי'].map(x => el('option', { value: x }))),
       havaraField(),
@@ -430,11 +522,11 @@ function renderTeacher() {
         TT.marking ? btn('ביטול', () => { TT.marking = null; A.stopPlay(); renderTeacher(); }) : [
           btn(TT.rec ? 'לעצור' : r ? 'להקליט מחדש' : 'להקליט', recordTeacher, { cls: 'big rec' + (TT.rec ? ' on' : ''), key: 'רווח', disabled: TT.busy }),
           TT.rec && el('span.meter', {}, el('i', { id: 'meter' })),
-          r && idle && btn(A.isPlaying() ? 'עצור' : 'לשמוע', () => playVerse(), { cls: 'big' }),
+          (r || site) && idle && btn(A.isPlaying() ? 'עצור' : r ? 'לשמוע' : 'לשמוע את ההקלטה הזמנית', () => playVerse(), { cls: 'big' }),
           r && idle && btn('לסמן מתי מתחילה כל מילה', markWords),
           r && idle && btn('למחוק', delVerse),
           idle && btn('לפסוק הבא', () => TT.v < z && goVerse(TT.v + 1), { cls: 'big' + (r ? ' main' : ''), key: 'Enter', disabled: TT.v >= z })]),
-      r && idle && el('p.muted', { style: 'margin-top:10px' }, r.manual ? 'גבולות המילים סומנו ידנית.' : 'גבולות המילים נקבעו בניחוש אוטומטי. אם בהשמעה ההדגשה לא זזה יחד עם הקול, כדאי לסמן אותם: הבדיקה של התלמיד נשענת עליהם.')),
+      r && idle && el('p.muted', { style: 'margin-top:10px' }, r.manual ? 'גבולות המילים סומנו ידנית.' : r.desc ? 'גבולות המילים נקבעו לפי זיהוי האותיות, ובדרך כלל הם מדויקים. אפשר לסמן ידנית אם משהו לא מתאים.' : 'גבולות המילים נקבעו בניחוש אוטומטי. אם בהשמעה ההדגשה לא זזה יחד עם הקול, כדאי לסמן אותם: הבדיקה של התלמיד נשענת עליהם.')),
     el('h3', {}, 'פסוקי ' + sec().name),
     el('div.vlist', {}, D.verses.slice(a, z + 1).map((v, i) => { const x = recs.get(v.ref); return btn(v.he, () => !TT.rec && !TT.busy && goVerse(a + i), { cls: x ? 'has' + (x.manual ? ' man' : '') : '', 'aria-current': a + i === TT.v ? 'true' : null, title: x ? (x.manual ? 'מוקלט, מילים מסומנות' : 'מוקלט') : 'עוד לא הוקלט' }); })),
     el('p.muted', {}, 'פסוק כחול כבר הוקלט. ✓ פירושו שגם המילים סומנו ידנית.')));
@@ -448,7 +540,7 @@ async function recordTeacher() {
   if (!me.rec) {
     A.stopPlay(); me.busy = true;
     if (!recs.size) { navigator.storage?.persist?.(); await asrConsent(); }
-    try { const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; }); me.rec = { m, asr: set.asr ? SP.listen(m.track) : null }; me.msg = null; }
+    try { const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; }); me.rec = { m, asr: set.asr === 'web' ? SP.listen(m.track) : null }; me.msg = null; }
     catch (e) { me.msg = { err: e.message }; }
     me.busy = false; if (TT === me) renderTeacher(); return;
   }
@@ -456,19 +548,21 @@ async function recordTeacher() {
   try {
     const [{ blob, clipped }, heard] = await Promise.all([m.stop(), asr?.stop()]);
     const d = await A.decode(blob);
-    const marks = await analyze({ type: 'guess', pcm: d.low, weights: vs.units.map(H.durationWeight) });
+    const full = mlReady() ? await analyze({ type: 'teacher', pcm: d.low, units: vs.units }).catch(() => null) : null;
+    const marks = full?.marks || await analyze({ type: 'guess', pcm: d.low, weights: vs.units.map(H.durationWeight) });
     if (!marks) throw new Error('כמעט לא נשמע קול. הפסוק לא נשמר');
     let sc = null;
     if (heard?.alts.length) { sc = vs.units.map(() => 0); for (const a of heard.alts) H.alignTranscript(vs.units, a, set.havara).forEach((r, i) => { sc[i] = Math.max(sc[i], +r.score.toFixed(2)); }); }
-    const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, at: Date.now() };
+    const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, desc: full?.desc || null, at: Date.now() };
+    const odd = full?.sure && full.desc.map((w, i) => (w.l !== null && w.l < -5 ? vs.units[i].p : null)).filter(Boolean) || [];
     await S.putRec(rec); recs.set(vs.ref, rec);
-    me.msg = clipped ? { err: 'נשמר, אבל הקול היה חזק מדי ונחתך. כדאי להתרחק מעט מהמיקרופון ולהקליט שוב.' } : { ok: 'נשמר.' };
+    me.msg = clipped ? { err: 'נשמר, אבל הקול היה חזק מדי ונחתך. כדאי להתרחק מעט מהמיקרופון ולהקליט שוב.' } : odd.length ? { ok: `נשמר. כדאי להקשיב שוב: ${odd.join(', ')} לא זוהה היטב.` } : { ok: 'נשמר.' };
   } catch (e) { me.msg = { err: e.name === 'QuotaExceededError' ? 'אין מקום פנוי בדפדפן. ההקלטה לא נשמרה.' : e.message + '.' }; }
   me.busy = false; if (TT === me) renderTeacher();
 }
 async function playVerse(k) {
   if (A.isPlaying()) { A.stopPlay(); return; }
-  const me = TT, t = await teacher(me.v); if (!t) return;
+  const me = TT, t = await teacher(me.v, recs.has(D.verses[me.v].ref) ? 'own' : 'site'); if (!t) return;
   const [s, e] = k == null ? [0, t.dur] : [t.marks[k], t.marks[k + 1]];
   let last;
   const p = A.play(t.pcm.subarray(s * t.rate | 0, e * t.rate | 0), t.rate, { onTime: x => {
@@ -478,14 +572,14 @@ async function playVerse(k) {
   if (k == null) renderTeacher(); await p; clearNow(); if (TT === me && k == null && !me.rec && !me.busy) renderTeacher();
 }
 async function markWords() {
-  const me = TT, t = await teacher(me.v), n = D.verses[me.v].units.length; if (!t) return;
+  const me = TT, t = await teacher(me.v, 'own'), n = D.verses[me.v].units.length; if (!t) return;
   me.marking = []; me.msg = null; renderTeacher();
   await A.play(t.pcm, t.rate, { speed: 0.75 });
   if (TT !== me || !me.marking) return;
   const got = me.marking; me.marking = null;
   if (got.length === n) {
-    const r = { ...recs.get(D.verses[me.v].ref), marks: [...got, Math.max(got.at(-1) + 0.1, t.marks.at(-1))], manual: true, at: Date.now() };
-    await S.putRec(r); recs.set(r.ref, r); me.msg = { ok: 'הסימון נשמר. אפשר לשמוע ולוודא שההדגשה זזה עם הקול.' };
+    const r = { ...recs.get(D.verses[me.v].ref), marks: [...got, Math.max(got.at(-1) + 0.1, t.marks.at(-1))], manual: true, desc: null, nodesc: false, at: Date.now() };
+    await S.putRec(r); recs.set(r.ref, r); describeRecs(); me.msg = { ok: 'הסימון נשמר. אפשר לשמוע ולוודא שההדגשה זזה עם הקול.' };
   } else me.msg = { err: `סומנו ${got.length} מתוך ${n} מילים, ולכן נשאר הסימון הקודם. אפשר לנסות שוב.` };
   renderTeacher();
 }
@@ -511,7 +605,7 @@ const fileIn = el('input', { type: 'file', accept: '.json,application/json', onc
     const j = await S.readImport(f), clash = j.items.filter(i => recs.has(i.ref)).length;
     // סימוני זמן שלא מתאימים לטקסט היו מפילים את הבדיקה
     const known = new Map(D.verses.map(v => [v.ref, v.units.length]));
-    for (const i of j.items) { const n = known.get(i.ref); if (n && (i.marks?.length !== n + 1 || i.marks.some((x, k) => !(x >= (k ? i.marks[k - 1] : 0))))) i.marks = null; if (n && i.asr?.length !== n) i.asr = null; }
+    for (const i of j.items) { const n = known.get(i.ref); if (n && (i.marks?.length !== n + 1 || i.marks.some((x, k) => !(x >= (k ? i.marks[k - 1] : 0))))) i.marks = null; if (n && i.asr?.length !== n) i.asr = null; if (n && i.desc?.length !== n) i.desc = null; }
     let mode = 'all';
     if (clash) mode = await ask('יש כבר הקלטות לחלק מהפסוקים', `בקובץ ${j.items.length} פסוקים${j.reader ? ' של ' + j.reader : ''}. ל-${clash} מהם כבר יש הקלטה במחשב הזה.`, [['להחליף בהקלטות מהקובץ', 'all', 'main'], ['להוסיף רק מה שחסר', 'new'], ['ביטול', null]]);
     if (!mode) return;
@@ -519,6 +613,7 @@ const fileIn = el('input', { type: 'file', accept: '.json,application/json', onc
     for (const i of j.items) if (mode === 'all' || !recs.has(i.ref)) { i.at = Date.now(); await S.putRec(i); recs.set(i.ref, i); n++; }
     if (mode === 'all') setS({ reader: j.reader, nusach: j.nusach, havara: j.havara });
     navigator.storage?.persist?.(); cache.clear();
+    describeRecs();
     say2({ ok: `נטענו ${n} הקלטות${j.reader ? ' של ' + j.reader : ''}.` });
   } catch (e) { say2({ err: e.name === 'QuotaExceededError' ? 'אין מספיק מקום פנוי בדפדפן, ורק חלק מההקלטות נטענו.' : e.message }); }
 } });
@@ -545,7 +640,11 @@ async function renderSettings() {
   if (location.hash !== '#settings') return;
   main.replaceChildren(el('section.page', {}, el('h2', {}, 'הגדרות'),
     el('div.field', {}, el('b', {}, 'הנוסח'), el('p', {}, set.reader || set.nusach ? `ההקלטות: ${[set.reader, set.nusach && 'נוסח ' + set.nusach].filter(Boolean).join(', ')}.` : 'הנוסח נקבע לפי מי שמקליט, ועוד לא נרשם.'), el('div.form', { style: 'margin:0' }, el('label', {}, 'נוסח', el('input', { type: 'text', value: set.nusach, oninput: e => setS({ nusach: e.target.value }) })), havaraField()), el('small', {}, 'הנוסח הוא רישום בלבד: המנגינה נבדקת מול ההקלטה, בכל נוסח. ההברה משפיעה על בדיקת ההגייה.')),
-    el('div.field', {}, el('b', {}, 'בדיקת הגייה'), SP.supported ? el('div', {}, pick('asr', [[true, 'פעילה'], [false, 'כבויה']])) : el('p', {}, 'הדפדפן הזה לא תומך בזיהוי דיבור. ב-Chrome או Edge זה אפשרי.'), el('small', {}, 'כשהיא פעילה, הקול נשלח לזיהוי אצל יצרן הדפדפן. בדיקת המנגינה נעשית כולה במחשב.')),
+    el('div.field', {}, el('b', {}, 'בדיקת אותיות, ניקוד והטעמה'),
+      el('div', {}, el('span.seg', {}, [['local', 'מלאה, במחשב'], SP.supported && ['web', 'זיהוי של הדפדפן'], [false, 'כבויה']].filter(Boolean).map(([v, l]) => btn(l, () => { setAsr(v); renderSettings(); }, { 'aria-pressed': String(set.asr === v) })))),
+      el('small', {}, 'המלאה יורדת פעם אחת (כ-200 מגה-בייט) ורצה כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
+      set.asr === 'local' && mlReady() && el('small', {}, ML.info?.threads > 1 ? 'הבדיקה המלאה פועלת.' : 'הבדיקה המלאה פועלת, אבל בדפדפן הזה לאט. ב-Chrome או Edge מעודכנים היא מהירה יותר.'),
+      set.asr !== 'local' && el('div', {}, btn('למחוק את המודל מהמחשב', async () => { await M.remove(); ML.state = 'off'; sessionStorage.removeItem('kriah:iso'); renderSettings(); }, { cls: 'quiet' }))),
     el('div.field', {}, el('b', {}, 'כמה להקפיד על המנגינה'), el('div', {}, pick('strict', [['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'אם מילים שנקראו טוב מסומנות באדום, כדאי לעבור ל"מקל".')),
     el('div.field', {}, el('b', {}, 'להתחיל להקליט לבד אחרי שהמורה מסיים'), el('div', {}, pick('auto', [[true, 'כן'], [false, 'לא']]))),
     el('div.field', {}, el('b', {}, 'מיקרופון'), el('select', { onchange: e => { setS({ mic: e.target.value }); A.closeMic(); } }, el('option', { value: '' }, 'ברירת המחדל של המחשב'), mics.map((d, i) => el('option', { value: d.deviceId, selected: set.mic === d.deviceId }, d.label || 'מיקרופון ' + (i + 1)))), el('small', {}, 'אוזניות עם מיקרופון משפרות את הבדיקה.')),
@@ -587,13 +686,15 @@ let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() 
     const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(u + ' ' + r.status); return r.json(); };
     const man = await get('data/index.json'), want = new URLSearchParams(location.search).get('p');
     D = await get(`data/${man.list.some(x => x.id === want) ? want : man.default}.json`);
-    P = S.loadProgress(D.id); secId = D.sections.some(s => s.id === P.last) ? P.last : D.sections[0].id;
+    P = S.loadProgress(D.id);
+    VOICE = await get(`data/${D.id}.voice.json`).catch(() => null); secId = D.sections.some(s => s.id === P.last) ? P.last : D.sections[0].id;
     const days = Math.round((new Date(D.date + 'T00:00') - new Date().setHours(0, 0, 0, 0)) / 864e5);
     document.title = `${D.title} · קריאה בתורה`; $('#title').textContent = D.title;
     $('#when').textContent = `בר מצווה בשבת ${D.hebrewDate}` + (days > 1 ? ` · עוד ${days} ימים` : days === 1 ? ' · מחר' : '');
     try { recs = new Map((await S.allRecs()).map(r => [r.ref, r])); } catch { await ask('ההקלטות לא זמינות', 'הדפדפן חוסם שמירה במחשב, אולי בגלל גלישה פרטית. אפשר לקרוא, אבל לא לשמור הקלטות.', [['הבנתי', true, 'main']]); }
     await document.fonts.load('40px Stam', 'א'); await document.fonts.load('40px Chumash', 'א');
     route();
+    if (set.asr === 'local') startModel();
   } catch (e) {
     main.replaceChildren(el('p.loading', {}, location.protocol === 'file:' ? 'את האתר צריך לפתוח דרך כתובת אינטרנט, ולא בלחיצה על הקובץ. ההסבר ב-README.' : 'הטעינה נכשלה. כדאי לרענן את הדף. (' + e.message + ')'));
   }

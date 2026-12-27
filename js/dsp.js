@@ -215,8 +215,8 @@ export function compareMelody(T, S, marks, strict = 'normal') {
     r.skipped = act >= 10 && sAct < act * Math.min(1, ratio) * 0.4;
     if (d.length >= 8 && d.length >= tp.length * 0.35) {
       r.err = d.reduce((x, y) => x + y, 0) / d.length;
-      const flat = range(tp) > 4 && range(sp) < 0.3 * range(tp);  // המורה מסלסל והתלמיד קורא ישר
-      r.ok = r.err <= STRICT[strict] && !flat;
+      r.flat = range(tp) > 4 && range(sp) < 0.3 * range(tp);  // המורה מסלסל והתלמיד קורא ישר
+      r.ok = r.err <= STRICT[strict] && !r.flat;
     }
     if (r.skipped) r.ok = false;
     words.push(r);

@@ -5,6 +5,7 @@
   "description": "כלי הבנייה של נתוני הפרשה. האתר עצמו סטטי ואינו צריך התקנה.",
   "scripts": {
     "parsha": "node tools/build-parsha.mjs",
+    "voice": "node tools/build-voice.mjs",
     "test": "node --test"
   },
   "devDependencies": {

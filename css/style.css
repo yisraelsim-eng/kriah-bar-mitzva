@@ -41,6 +41,9 @@ nav{display:flex;gap:4px}
 nav a{padding:7px 16px;border-radius:var(--r);text-decoration:none;color:var(--ink)}
 nav a:hover{background:var(--wash)}
 nav a[aria-current]{background:var(--tekhelet);color:#fff;font-weight:600}
+.ml{display:flex;align-items:center;gap:14px;padding:6px 28px;background:var(--wash);border-bottom:1px solid var(--line)}
+.ml[hidden]{display:none}
+.ml progress{width:220px;accent-color:var(--tekhelet)}
 .small-screen{display:none;background:#fff3d1;padding:8px 20px}
 main{flex:1;min-height:0;display:flex}
 
@@ -80,6 +83,7 @@ main{flex:1;min-height:0;display:flex}
 .w.now{background:#f5dc8e}
 .w.good{color:var(--good)}
 .w.bad{color:var(--bad);text-decoration:underline wavy 2px;text-underline-offset:.22em}
+.w.sus{text-decoration:underline dotted 3px #c96a00;text-underline-offset:.24em}
 .w.unk{color:#6a6f7a}
 .w.sel{background:var(--wash)}
 
