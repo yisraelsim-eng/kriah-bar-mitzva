@@ -46,3 +46,10 @@ test('לימוד: הצלחות מאריכות, כישלון מקצר, ואפשר
   for (let i = 0; i < 60; i++) go(() => true);
   assert.equal(st.level, L.LEVELS.length - 1); assert(L.sectionMastery(d.verses, sec, words) > 0.9);
 });
+
+test('עזרה: ניקוד וטעמים בהתחלה, יורדים בהדרגה וחוזרים', () => {
+  const v = d.verses[1], one = x => L.aidStages(v, { [v.ref]: v.units.map(() => x) });
+  assert.equal(L.aidStages(v, {}).length, v.units.length);
+  assert(L.aidStages(v, {}).every(x => x === 0)); assert(one(0.5).every(x => x === 0));
+  assert(one(0.75).every(x => x === 1)); assert(one(0.875).every(x => x === 2)); assert(one(0.438).every(x => x === 0));
+});

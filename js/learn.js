@@ -86,3 +86,17 @@ export function advance(verses, sec, st, words) {
     st.pos = [best, 0];
   }
 }
+
+/**
+ * כמה עזרה מוצגת בכל חצי פסוק: 0 = ניקוד וטעמים, 1 = ניקוד בלבד, 2 = כמו בספר תורה.
+ * שתי קריאות טובות מורידות את הטעמים ושלוש גם את הניקוד; קריאה חלשה מחזירה. מחזיר ערך לכל יחידה.
+ */
+export const AID = [0.7, 0.85];
+export function aidStages(verse, words) {
+  const w = words[verse.ref] || [], out = [];
+  for (const [a, b] of splitVerse(verse.units, 8)) {
+    let m = 0; for (let i = a; i <= b; i++) m += (w[i] || 0) / (b - a + 1);
+    for (let i = a; i <= b; i++) out[i] = AID.filter(t => m >= t - 1e-9).length;
+  }
+  return out;
+}

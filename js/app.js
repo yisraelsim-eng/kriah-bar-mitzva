@@ -151,16 +151,23 @@ function fitLines(box) {
   });
   box.style.fontSize = fs + 'px';
 }
+const chunkStage = () => { const c = V.units.map(({ v, k }) => L.aidStages(D.verses[v], P.words)[k]); return Math.min(...c); };
 function flow(pointed) {
-  const out = [];
+  const out = [], auto = set.show === 'auto';
   for (let v = sec().v[0]; v <= sec().v[1]; v++) {
     const vs = D.verses[v];
-    if (pointed) out.push(el('span.vn' + (V.chunk.some(c => c[0] === v) ? '' : '.dim'), {}, vs.he.split(', ')[1]));
-    vs.units.forEach((u, k) => out.push(wordEl(v, k, pointed ? marksFor(u) : H.scrollWords(u).join(' ')), ' '));
+    const st = auto && L.aidStages(vs, P.words);
+    if (pointed && !(st && st[0] === 2)) out.push(el('span.vn' + (V.chunk.some(c => c[0] === v) ? '' : '.dim'), {}, vs.he.split(', ')[1]));
+    vs.units.forEach((u, k) => {
+      const e = wordEl(v, k, st ? aided(u, st[k]) : pointed ? marksFor(u) : H.scrollWords(u).join(' '));
+      if (st && st[k] === 2) e.classList.add('bare');
+      out.push(e, ' ');
+    });
     if (vs.end === 'p') out.push(el('br')); else if (vs.end === 's' && !pointed) out.push(el('span.gap'));
   }
   return el('div.' + (pointed ? 'pointed' : 'stam'), { style: `font-size:${set.size}px` }, out);
 }
+const aided = (u, stage) => (stage === 2 ? H.scrollWords(u).join(' ') : stage === 1 ? H.stripTaamim(u.p).replace('\u05c3', '') : u.p + (u.paseq ? ' ׀' : ''));
 function marksFor(u) {
   let s = u.p + (u.paseq && set.taamim ? ' ׀' : '');
   if (!set.taamim) s = H.stripTaamim(s).replace('\u05c3', '');
@@ -170,17 +177,17 @@ function marksFor(u) {
 
 function renderLearn() {
   if (!V) resetView();
-  const s = sec(), scroll = set.view === 'scroll', hasLines = s.kind === 'torah' && D.lines.length;
+  const s = sec(), scroll = set.show === 'scroll', hasLines = s.kind === 'torah' && D.lines.length;
   const opt = (label, k) => btn(label, () => { setS({ [k]: !set[k] }); renderLearn(); }, { 'aria-pressed': String(!!set[k]) });
-  const view = (label, v) => btn(label, () => { setS({ view: v }); renderLearn(); }, { 'aria-pressed': String(set.view === v) });
+  const view = (label, v) => btn(label, () => { setS({ show: v }); renderLearn(); }, { 'aria-pressed': String(set.show === v) });
   const sized = !scroll || !set.lines || !hasLines;
   const text = scroll ? (set.lines && hasLines ? scrollLines() : flow(false)) : flow(true);
   text.addEventListener('click', e => { const u = e.target.closest('[data-u]'); if (u) clickWord(...u.dataset.u.split('-').map(Number)); });
   const scroller = el('div.scroller', {}, el('div.klaf', {}, text));
   main.replaceChildren(sidebar(goSection), el('section.learn', { 'aria-label': 'לימוד ' + s.name },
     el('div.bar', {}, el('h2', {}, s.name), el('span.muted', {}, s.ref), el('span.sp'),
-      el('span.seg', {}, view('ספר תורה', 'scroll'), view('ניקוד וטעמים', 'pointed')),
-      scroll ? [hasLines && opt('שורות כמו בספר', 'lines'), opt('עזר לקטע', 'help')] : [opt('ניקוד', 'nikud'), opt('טעמים', 'taamim')],
+      el('span.seg', {}, view('עזרה שיורדת בהדרגה', 'auto'), view('ניקוד וטעמים', 'pointed'), view('ספר תורה', 'scroll')),
+      scroll ? [hasLines && opt('שורות כמו בספר', 'lines'), opt('עזר לקטע', 'help')] : set.show === 'pointed' && [opt('ניקוד', 'nikud'), opt('טעמים', 'taamim')],
       sized && el('span.seg', {}, btn('א−', () => resize(-4), { 'aria-label': 'כתב קטן יותר' }), btn('א+', () => resize(4), { 'aria-label': 'כתב גדול יותר' }))),
     scroller, el('div.dock', { id: 'dock' })));
   if (text.classList.contains('lines')) fitLines(text);
@@ -363,7 +370,7 @@ function grade(cmp, heard, t) {
     marks: res.map(r => (r.p === false || r.m === false ? false : r.p || r.m ? true : null)),
     tm: t?.marks, asrError: heard?.error, asrEmpty: !!heard && !heard.alts.length,
   };
-  V.before = structuredClone({ st: state(), words: P.words });
+  V.before = structuredClone({ st: state(), words: P.words }); V.stage = chunkStage();
   apply();
 }
 function apply() {
@@ -404,7 +411,7 @@ function changeLevel(d) {
 function renderDock() {
   const dock = $('#dock'); if (!dock) return;
   const src = voiceFor(V.chunk), hasT = !!src, R = V.result, playing = A.isPlaying(), kids = [];
-  if (set.view === 'scroll' && (set.help || helpHeld)) kids.push(el('div.helper', {}, V.units.flatMap(({ u, v, k }) => [el('span.w', { 'data-u': uid(v, k) }, u.p + (u.paseq ? ' ׀' : '')), ' '])));
+  if ((set.show === 'scroll' && set.help) || (set.show !== 'pointed' && helpHeld)) kids.push(el('div.helper', {}, V.units.flatMap(({ u, v, k }) => [el('span.w', { 'data-u': uid(v, k) }, u.p + (u.paseq ? ' ׀' : '')), ' '])));
 
   if (V.busy) kids.push(el('p.msg', {}, V.student || !V.rec ? 'רגע, בודק…' : ''));
   else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, 'עכשיו קוראים. בסיום לוחצים שוב.'), el('span.meter', {}, el('i', { id: 'meter' }))));
@@ -425,6 +432,7 @@ function renderDock() {
   ));
   if (!V.rec && !V.busy) kids.push(el('div.row', {},
     btn('הקטע הקודם', () => step(-1), { cls: 'quiet', disabled: V.index === 0 }),
+    !V.result && set.show === 'auto' && chunkStage() > 0 && el('span.muted', {}, 'להצצה בניקוד ובטעמים לוחצים לחיצה ארוכה על ע'),
     el('span.muted', {}, `קטע ${V.index + 1} מתוך ${V.count} · אורך: ${L.LEVELS[V.level].name}`),
     btn('הקטע הבא', () => step(1), { cls: 'quiet', disabled: V.index >= V.count - 1 }),
     btn('לקטע החלש ביותר', weakest, { cls: 'quiet' }),
@@ -443,7 +451,8 @@ function resultView(R) {
   const move = o.pct === null ? 'פחות מחצי מהמילים נבדקו, ולכן ההתקדמות לא השתנתה.' : o.move === 'up' ? 'הקטעים מתארכים.' : o.move === 'down' ? 'נתרגל קטע קצר יותר, מהמקום שבו היה קשה.' : o.next ? 'אפשר להמשיך.' : 'כדאי לשמוע שוב את המורה ולקרוא עוד פעם.';
   out.push(el('div.row', {}, el('p.msg', {}, el('b', {}, `${ok} מתוך ${ok + bad} מילים נכונות. `), move), el('span.sp'), R.line && btn('קו המנגינה', () => { V.showLine = !V.showLine; renderDock(); }, { 'aria-pressed': String(!!V.showLine) })));
   const sus = R.parts.filter((p, i) => p.sus && p.fixed == null && R.marks[i] === true).length;
-  const notes = [bad && 'לחיצה על מילה אדומה מראה מה נשמע אחרת.', sus && 'בקו כתום: ייתכן שההטעמה בהברה הלא נכונה. כדאי להקשיב ולהשוות.', unk && `${unk} מילים באפור לא נבדקו.`, R.warmup && 'זו קריאה ראשונה, והבדיקה עוד מתרגלת לקול. מהקריאה הבאה היא תהיה מדויקת יותר.', (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
+  const now = chunkStage(), aid = set.show !== 'auto' || now === V.stage ? null : now < V.stage ? (now ? 'הניקוד יחזור לקטע הזה' : 'הניקוד והטעמים יחזרו לקטע הזה') + ' עד שיהיה מוכר שוב.' : now === 2 ? 'הקטע כבר מוכר, ומעכשיו הוא יופיע כמו בספר תורה.' : 'הקטע כבר מוכר, ומעכשיו הוא יופיע בלי טעמים.';
+  const notes = [aid, bad && 'לחיצה על מילה אדומה מראה מה נשמע אחרת.', sus && 'בקו כתום: ייתכן שההטעמה בהברה הלא נכונה. כדאי להקשיב ולהשוות.', unk && `${unk} מילים באפור לא נבדקו.`, R.warmup && 'זו קריאה ראשונה, והבדיקה עוד מתרגלת לקול. מהקריאה הבאה היא תהיה מדויקת יותר.', (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
   if (notes.length) out.push(el('p.muted', {}, notes.join(' ')));
   if (V.showLine && R.line) out.push(pitchChart(R));
   say(`${ok} מתוך ${ok + bad} מילים נכונות. ${move}`);
