@@ -27,15 +27,7 @@ export const saveSettings = () => localStorage.setItem('kriah:settings', JSON.st
 export const loadProgress = id => ({ sections: {}, words: {}, last: null, ...get('kriah:progress:' + id, {}) });
 export const saveProgress = (id, p) => localStorage.setItem('kriah:progress:' + id, JSON.stringify(p));
 
-/** כמה שניות מקול התלמיד, שעוזרות לבדיקה להתרגל אליו. נשארות במחשב. */
-export function saveVoice(x) {
-  const u = new Uint8Array(Int16Array.from(x, v => Math.max(-1, Math.min(1, v)) * 32767).buffer); let s = '';
-  for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192));
-  try { localStorage.setItem('kriah:voice', btoa(s)); } catch { /* אין מקום: נסתדר בלי */ }
-}
-export function loadVoice() {
-  try { const s = atob(localStorage.getItem('kriah:voice') || ''), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.length ? Float32Array.from(new Int16Array(u.buffer), v => v / 32767) : null; } catch { return null; }
-}
+localStorage.removeItem('kriah:voice'); // מגרסה קודמת
 
 // ---------- קובץ הקלטות ----------
 const FORMAT = 'kriah-recordings';
@@ -48,7 +40,8 @@ export async function exportFile(parsha) {
   parts.push(']}');
   return new Blob(parts, { type: 'application/json' });
 }
-const okDesc = d => Array.isArray(d) && d.every(w => w && typeof w === 'object' && (w.x === null || (Array.isArray(w.x) && w.x.length === 29 && w.x.every(Number.isFinite))));
+/** תיאור המילים מהגרסה הנוכחית של המודל. ישן או פגום מחושב מחדש. */
+export const okDesc = d => Array.isArray(d) && d.every(w => w && typeof w === 'object' && ['c', 'v', 'st', 'tr'].every(k => w[k] === null || Number.isFinite(w[k])));
 export async function readImport(file) {
   let j;
   try { j = JSON.parse(await file.text()); } catch { throw new Error('הקובץ אינו קובץ הקלטות תקין, או שלא ירד עד הסוף.'); }

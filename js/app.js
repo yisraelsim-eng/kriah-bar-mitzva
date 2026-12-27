@@ -5,7 +5,7 @@ import * as A from './audio.js';
 import * as SP from './speech.js';
 import { RATE, FPS } from './dsp.js';
 import * as M from './model.js';
-import { showSyl } from './check.js';
+import { showSyl, CONS_NAME } from './check.js';
 
 const set = S.settings, $ = q => document.querySelector(q);
 const main = $('#main');
@@ -66,22 +66,7 @@ async function teacher(v, src) {
     cache.set(key, d);
     if (cache.size > 10) cache.delete(cache.keys().next().value);
   }
-  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: r.desc };
-}
-/** דוגמאות הטעמים של הקול הזה, תורה והפטרה בנפרד. מועברות לעובד פעם אחת. */
-const sent = new Map();
-async function bankFor(src, kind) {
-  const key = src + ':' + kind, stamp = src === 'own' ? [...recs.values()].reduce((s, r) => s + (r.desc ? r.at + 1 : 0), 0) : 1;
-  if (sent.get(key) !== stamp) {
-    const bank = [];
-    D.verses.forEach((v, i) => {
-      const r = src === 'own' ? recs.get(v.ref) : VOICE.verses[v.ref];
-      if (r?.desc && kindOf(i) === kind) r.desc.forEach((d, k) => { if (d.x && !(src === 'site' && VOICE.notes?.[v.ref]?.skip?.includes(k))) bank.push({ t: H.trope(v.units[k]).name, x: d.x, f: d.f }); });
-    });
-    if (src === 'site' && kind === 'haftara') bank.push(...VOICE.extra);
-    await analyze({ type: 'bank', key, bank }); sent.set(key, stamp);
-  }
-  return key;
+  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: S.okDesc(r.desc) ? r.desc : null };
 }
 const evenMarks = (v, dur) => {
   const w = v.units.map(H.durationWeight), sum = w.reduce((a, b) => a + b); let t = 0;
@@ -300,7 +285,7 @@ async function startModel() {
       location.reload(); return;
     }
     mlSet({ state: 'load' }); localStorage.setItem('kriah:loading', '1');
-    ML.info = await analyze({ type: 'load' }); await analyze({ type: 'voice', pcm: S.loadVoice() }); mlSet({ state: 'ready' }); localStorage.removeItem('kriah:loading');
+    ML.info = await analyze({ type: 'load' }); mlSet({ state: 'ready' }); localStorage.removeItem('kriah:loading');
     if (location.hash === '#settings') renderSettings();
     describeRecs();
   } catch (e) { localStorage.removeItem('kriah:loading'); mlSet({ state: 'err', e: e.name === 'QuotaExceededError' ? 'אין מספיק מקום פנוי בדפדפן' : e.message === 'Failed to fetch' ? 'ההורדה נקטעה' : e.message }); }
@@ -310,9 +295,9 @@ const mlReady = () => set.asr === 'local' && ['ready', 'work'].includes(ML.state
 let describing = false;
 async function describeRecs() {
   if (describing || !mlReady()) return; describing = true;
-  const todo = () => D.verses.findIndex(v => recs.has(v.ref) && !recs.get(v.ref).desc && !recs.get(v.ref).nodesc);
+  const need = v => { const r = recs.get(v.ref); return r && !S.okDesc(r.desc) && r.nodesc !== 2; }, todo = () => D.verses.findIndex(need);
   try {
-    let i = 0; const n = D.verses.filter(v => recs.has(v.ref) && !recs.get(v.ref).desc).length;
+    let i = 0; const n = D.verses.filter(need).length;
     for (let v; mlReady() && (v = todo()) >= 0;) {
       while (V?.rec || V?.busy || TT?.rec || TT?.busy) await new Promise(r => setTimeout(r, 500));
       mlSet({ state: 'work', i: ++i, n });
@@ -322,9 +307,9 @@ async function describeRecs() {
 }
 async function describeOne(v) {
   const vs = D.verses[v], r = recs.get(vs.ref); let o = null;
-  try { const { low } = await A.decode(r.blob); o = await analyze({ type: 'teacher', pcm: low, units: vs.units, marks: r.manual ? r.marks : null }); } catch { /* נשאר הניחוש */ }
+  try { const { low } = await A.decode(r.blob); o = await analyze({ type: 'teacher', pcm: low, units: vs.units, marks: r.manual ? r.marks : null, haf: kindOf(v) === 'haftara' }); } catch { /* נשאר הניחוש */ }
   if (recs.get(vs.ref) !== r) return; // הוקלט מחדש בינתיים
-  const nr = o ? { ...r, marks: o.marks, desc: o.desc } : { ...r, nodesc: true };
+  const nr = o ? { ...r, marks: o.marks, desc: o.desc } : { ...r, desc: null, nodesc: 2 };
   recs.set(vs.ref, nr); await S.putRec(nr);
 }
 async function toggleRecord() {
@@ -349,10 +334,8 @@ async function finishRecord() {
   try {
     const [{ blob }, heard] = await Promise.all([m.stop(), asr?.stop()]);
     const st = me.student = await A.decode(blob), t = await teacherChunk(me.chunk);
-    const kind = kindOf(me.chunk[0][0]), bank = t && await bankFor(t.src, kind);
     if (t?.src === 'site') t.skip = me.units.map(({ v, k }) => !!VOICE.notes?.[D.verses[v].ref]?.skip?.includes(k));
-    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, bank, strict: set.strict, useModel: mlReady() });
-    if (cmp.voice) S.saveVoice(cmp.voice);
+    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, useModel: mlReady() });
     if (me !== V) return;
     if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
     else grade(cmp, heard, t);
@@ -375,10 +358,10 @@ function grade(cmp, heard, t) {
     // אם המנוע לא זיהה את המילה גם אצל המורה, אי אפשר להאשים את התלמיד
     if (web && p === false && t?.asr[i] != null && t.asr[i] < PRON_OK) { p = null; why = 'teacher'; }
     if (m?.skipped) { if (p) mm = null; else { p = false; why = 'skipped'; } }
-    return { p, m: mm, why, sus: p !== false && !!c?.sus };
+    return { p, m: mm, why, sus: p === true && !!c?.sus };
   });
   V.result = {
-    parts: res, pron: local || web, local: !!local, warmup: cmp.warmup, mel: mel?.some(m => m.ok !== null || m.t0 !== null) ? mel : null, line: cmp.line,
+    parts: res, pron: local || web, local: !!local, deaf: cmp.deaf, mel: mel?.some(m => m.ok !== null || m.t0 !== null) ? mel : null, line: cmp.line,
     marks: res.map(r => (r.p === false || r.m === false ? false : r.p || r.m ? true : null)),
     tm: t?.marks, asrError: heard?.error, asrEmpty: !!heard && !heard.alts.length,
   };
@@ -469,7 +452,7 @@ function resultView(R) {
   out.push(el('div.row', {}, el('p.msg', {}, el('b', {}, `${ok} מתוך ${ok + bad} מילים נכונות. `), move)));
   const sus = R.parts.filter((p, i) => p.sus && p.fixed == null && R.marks[i] === true).length;
   const now = chunkStage(), aid = set.show !== 'auto' || now === V.stage ? null : now < V.stage ? (now ? 'הניקוד יחזור לקטע הזה' : 'הניקוד והטעמים יחזרו לקטע הזה') + ' עד שיהיה מוכר שוב.' : now === 2 ? 'הקטע כבר מוכר, ומעכשיו הוא יופיע כמו בספר תורה.' : 'הקטע כבר מוכר, ומעכשיו הוא יופיע בלי טעמים.';
-  const notes = [aid, sus && 'בקו כתום: ייתכן שההטעמה בהברה הלא נכונה. כדאי להקשיב ולהשוות.', unk && `${unk} מילים באפור לא נבדקו.`, R.warmup && 'זו קריאה ראשונה, והבדיקה עוד מתרגלת לקול. מהקריאה הבאה היא תהיה מדויקת יותר.', (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
+  const notes = [aid, sus && 'בקו כתום: ייתכן שיש טעות. לחיצה על המילה אומרת מה לבדוק.', unk && `${unk} מילים באפור לא נבדקו.`, (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
   if (bad) out.push(el('div.row', {}, el('span', {}, 'מילים לתיקון (לחיצה משמיעה):'), R.marks.map((m, i) => m === false && btn(V.units[i].u.p, () => { V.sel = i; renderDock(); paint(); playTeacher(i); }, { cls: 'fixw' }))));
   if (notes.length) out.push(el('p.muted', {}, notes.join(' ')));
   if (V.showLine && R.line) out.push(pitchChart(R));
@@ -478,7 +461,8 @@ function resultView(R) {
 }
 function reason(R) {
   const a = [];
-  if (!R.pron) a.push(set.asr === 'local' ? 'הבדיקה המלאה עוד לא מוכנה, ולכן ההגייה לא נבדקה.' : !set.asr ? 'נבדקה רק המנגינה.' : !SP.supported ? 'הדפדפן הזה לא מזהה דיבור. במסך "למורה ולהורים" אפשר לעבור לבדיקה המלאה.' : R.asrError === 'network' ? 'שירות זיהוי הדיבור לא זמין כרגע, ולכן ההגייה לא נבדקה.' : R.asrError ? 'זיהוי הדיבור לא פעל, ולכן ההגייה לא נבדקה.' : 'זיהוי הדיבור לא הבין את הקריאה, ולכן ההגייה לא נבדקה.');
+  if (R.deaf) a.push('רוב המילים לא נשמעו ברור, ולכן ההגייה לא נבדקה. כדאי לקרוא קרוב למיקרופון ובמקום שקט.');
+  else if (!R.pron) a.push(set.asr === 'local' ? 'הבדיקה המלאה עוד לא מוכנה, ולכן ההגייה לא נבדקה.' : !set.asr ? 'נבדקה רק המנגינה.' : !SP.supported ? 'הדפדפן הזה לא מזהה דיבור. במסך "למורה ולהורים" אפשר לעבור לבדיקה המלאה.' : R.asrError === 'network' ? 'שירות זיהוי הדיבור לא זמין כרגע, ולכן ההגייה לא נבדקה.' : R.asrError ? 'זיהוי הדיבור לא פעל, ולכן ההגייה לא נבדקה.' : 'זיהוי הדיבור לא הבין את הקריאה, ולכן ההגייה לא נבדקה.');
   if (!R.mel) a.push('אין הקלטה של המורה, ולכן המנגינה לא נבדקה.');
   return a.join(' ');
 }
@@ -488,16 +472,17 @@ function detail(i, hasT) {
     if (r.fixed != null) lines.push(r.fixed ? 'סומן ידנית כנכון.' : 'סומן ידנית כטעות.');
     else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה בקריאה.');
     else {
-      const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s > 1 && w.trope.best;
-      if (r.p === true) lines.push(c ? 'האותיות והתנועות נשמעו נכון.' : 'ההגייה זוהתה.');
-      if (c && r.p === false && r.why === 'letter') lines.push(`אותיות: האות ${c.letters.l} לא נשמעה.` + (c.heard ? ` נשמע בערך "${c.heard}".` : ''));
-      if (c && r.p === false && r.why === 'vowel') lines.push(`ניקוד: נשמע ${showSyl(u, c.vowels.k, c.vowels.got)} במקום ${showSyl(u, c.vowels.k, c.vowels.want)}.`);
-      if (r.sus) lines.push(`הטעמה: ייתכן שהודגשה ההברה הלא נכונה. צריך ${c.stress.last ? 'מלרע, בהברה האחרונה' : 'מלעיל, בהברה שלפני האחרונה'}.`);
+      const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s < -1 && w.trope.best;
+      if (r.sus) lines.push('רק חשד, המילה נחשבת נכונה. כדאי להקשיב ולהשוות.');
+      else if (r.p === true) lines.push(c ? 'האותיות והתנועות נשמעו נכון.' : 'ההגייה זוהתה.');
+      if (c && r.why === 'letter') lines.push(`אותיות: ${CONS_NAME[c.c.p]} ` + (c.c.got ? `נשמע כמו ${CONS_NAME[c.c.got]}.` : 'לא נשמעה.'));
+      if (c && r.why === 'vowel') lines.push(c.v.got ? `ניקוד: נשמע ${showSyl(u, c.v.on, c.v.got)} במקום ${showSyl(u, c.v.on, c.v.p)}.` : `ניקוד: התנועה של ${showSyl(u, c.v.on, c.v.p)} לא נשמעה.`);
+      if (c && r.why === 'stress') lines.push(`הטעמה: נשמע שהודגשה ההברה ${showSyl(u, c.st.gotOn, c.st.gotV)}, וצריך להדגיש את ${showSyl(u, c.st.wantOn, c.st.wantV)}.`);
       if (!c && r.p === false) lines.push(R.pron[i].heard ? `הגייה: נשמע "${R.pron[i].heard}".` : 'הגייה: המילה לא זוהתה.');
       if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי הבדיקה לא מזהה את המילה הזאת גם אצל המורה.');
       if (r.m === true) lines.push('המנגינה קרובה למורה.');
       if (r.m === false && w) lines.push(`מנגינה: רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים בממוצע.` + (named ? ` היא דומה יותר ל${named} מאשר ל${H.trope(u).name}.` : ''));
-      if (r.why === 'warmup') lines.push('הגייה: עוד לא נבדקה, כי הבדיקה מתרגלת לקול.');
+      if (r.why === 'unheard') lines.push('הגייה: המילה לא נשמעה ברור ולא נבדקה.');
       if (r.p === null && r.m === null && !lines.length) lines.push('המילה לא נבדקה.');
     }
   }
@@ -575,13 +560,13 @@ async function recordTeacher() {
   try {
     const [{ blob, clipped }, heard] = await Promise.all([m.stop(), asr?.stop()]);
     const d = await A.decode(blob);
-    const full = mlReady() ? await analyze({ type: 'teacher', pcm: d.low, units: vs.units }).catch(() => null) : null;
+    const full = mlReady() ? await analyze({ type: 'teacher', pcm: d.low, units: vs.units, haf: kindOf(me.v) === 'haftara' }).catch(() => null) : null;
     const marks = full?.marks || await analyze({ type: 'guess', pcm: d.low, weights: vs.units.map(H.durationWeight) });
     if (!marks) throw new Error('כמעט לא נשמע קול. הפסוק לא נשמר');
     let sc = null;
     if (heard?.alts.length) { sc = vs.units.map(() => 0); for (const a of heard.alts) H.alignTranscript(vs.units, a, set.havara).forEach((r, i) => { sc[i] = Math.max(sc[i], +r.score.toFixed(2)); }); }
     const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, desc: full?.desc || null, at: Date.now() };
-    const odd = full?.sure && full.desc.map((w, i) => (w.l !== null && w.l < -5 ? vs.units[i].p : null)).filter(Boolean) || [];
+    const odd = full?.desc.map((w, i) => (Math.min(w.c ?? 0, w.v ?? 0) < -6 ? vs.units[i].p : null)).filter(Boolean) || [];
     await S.putRec(rec); recs.set(vs.ref, rec);
     me.msg = clipped ? { err: 'נשמר, אבל הקול היה חזק מדי ונחתך. כדאי להתרחק מעט מהמיקרופון ולהקליט שוב.' } : odd.length ? { ok: `נשמר. כדאי להקשיב שוב: ${odd.join(', ')} לא זוהה היטב.` } : { ok: 'נשמר.' };
   } catch (e) { me.msg = { err: e.name === 'QuotaExceededError' ? 'אין מקום פנוי בדפדפן. ההקלטה לא נשמרה.' : e.message + '.' }; }

@@ -1,6 +1,7 @@
 // מודל הדיבור המקומי: מוריד פעם אחת, שומר בדפדפן, ומריץ במחשב. הקול לא יוצא לשום מקום.
-// פלט לכל 20 אלפיות שנייה: הסתברות לכל אות (e) וייצוג פנימי (h) שממנו נקראות התנועות וההטעמה.
-const STORE = 'kriah-model', RATE = 16000, HOP = 320, CHUNK = 28 * RATE, PAD = RATE;
+// פלט לכל 20 אלפיות שנייה: הסתברות לכל צליל (ראו phones.js).
+import { PH } from './phones.js';
+const STORE = 'kriah-model', RATE = 16000, HOP = 320, CHUNK = 24 * RATE, PAD = 2 * RATE;
 
 export const modelInfo = async base => (await fetch(base + 'index.json')).json();
 export async function isStored(base) {
@@ -9,6 +10,8 @@ export async function isStored(base) {
 /** מוריד את חלקי המודל שעוד לא נשמרו. אפשר להפסיק ולהמשיך מאותו חלק. */
 export async function download(base, onProgress, signal) {
   const c = await caches.open(STORE), { parts, size } = await modelInfo(base); let done = 0;
+  // גרסה ישנה של המודל נמחקת, שלא תתפוס מקום
+  for (const r of await c.keys()) if (!parts.some(p => r.url === base + p.name)) await c.delete(r);
   for (const p of parts) {
     if (!await c.match(base + p.name)) {
       const r = await fetch(base + p.name, { signal, cache: 'no-store' }); if (!r.ok) throw new Error('חלק מהמודל לא ירד (' + r.status + ')');
@@ -27,34 +30,22 @@ export async function stored(base) {
   return out;
 }
 
+/** מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד. */
 export async function createModel(ort, bytes) {
-  const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }), K = 29, H = 1024;
-  const run = async x => {
-    const E = [], HH = []; let T = 0;
+  const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }), K = PH.length;
+  return async x => {
+    const E = []; let T = 0;
     for (let a = 0; a < x.length; a += CHUNK) {
       const b0 = Math.max(0, a - PAD), b1 = Math.min(x.length, a + CHUNK + PAD); if (b1 - b0 < 1600 || (a && b1 - a < HOP)) continue;
       const g = Float32Array.from(x.subarray(b0, b1)); let m = 0, v = 0;
       for (const q of g) m += q; m /= g.length; for (const q of g) v += (q - m) ** 2; v = Math.sqrt(v / g.length) + 1e-6;
       for (let i = 0; i < g.length; i++) g[i] = (g[i] - m) / v;
-      const r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }), L = r[s.outputNames[0]].data, h = r[s.outputNames[1]].data, n = L.length / K;
+      const r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }), L = r[s.outputNames[0]].data, n = L.length / K;
       const i0 = (a - b0) / HOP, i1 = b1 === x.length ? n : i0 + CHUNK / HOP, e = L.slice(i0 * K, i1 * K);
       for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; }
-      E.push(e); HH.push(h.slice(i0 * H, i1 * H)); T += i1 - i0;
+      E.push(e); T += i1 - i0;
     }
-    const cat = (p, w) => { const o = new Float32Array(T * w); let q = 0; for (const a of p) { o.set(a, q); q += a.length; } return o; };
-    return { e: cat(E, K), h: cat(HH, H), T };
-  };
-  /**
-   * x: מונו 16kHz. קטעים ארוכים מחולקים, עם שנייה חופפת בכל צד.
-   * ctx: כמה שניות של אותו קורא מהקלטה אחרת. על קטע של כמה מילים לבד המודל טועה הרבה יותר, ועם ההקשר הזה כמעט כמו בהקלטה ארוכה.
-   */
-  return async (x, ctx) => {
-    if (!ctx?.length || x.length > 15 * RATE) return run(x);
-    const n = Math.floor(ctx.length / HOP), g = rms(x) / (rms(ctx) || 1), y = new Float32Array(n * HOP + x.length);
-    for (let i = 0; i < n * HOP; i++) y[i] = ctx[i] * g;
-    y.set(x, n * HOP);
-    const o = await run(y);
-    return { e: o.e.slice(n * K), h: o.h.slice(n * H), T: o.T - n };
+    const e = new Float32Array(T * K); let q = 0; for (const a of E) { e.set(a, q); q += a.length; }
+    return { e, T };
   };
 }
-const rms = x => { let s = 0; for (const v of x) s += v * v; return Math.sqrt(s / x.length); };
