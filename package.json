@@ -1,0 +1,14 @@
+{
+  "name": "kriah-bar-mitzva",
+  "private": true,
+  "type": "module",
+  "description": "כלי הבנייה של נתוני הפרשה. האתר עצמו סטטי ואינו צריך התקנה.",
+  "scripts": {
+    "parsha": "node tools/build-parsha.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@hebcal/core": "^6.17.2",
+    "@hebcal/leyning": "^10.1.1"
+  }
+}

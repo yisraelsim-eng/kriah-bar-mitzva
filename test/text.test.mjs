@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as H from '../js/hebrew.js';
+import * as L from '../js/learn.js';
+const d = JSON.parse(fs.readFileSync(new URL('../data/reeh.json', import.meta.url)));
+const V = ref => d.verses.find(v => v.ref === ref);
+
+test('נתונים: 126 פסוקי פרשה ו-12 הפטרה, שורות הספר מכסות כל מילה פעם אחת', () => {
+  assert.equal(d.verses.filter(v => v.ref.startsWith('Deut')).length, 126);
+  assert.equal(d.verses.length, 138);
+  const seen = new Set();
+  for (const l of d.lines) for (const f of l.frags) for (const [v, a, b] of f) for (let w = a; w <= b; w++) { const k = v + ':' + w; assert(!seen.has(k)); seen.add(k); }
+  assert.equal(seen.size, d.verses.slice(0, 126).reduce((s, v) => s + v.units.flatMap(H.scrollWords).length, 0));
+  for (const v of d.verses) { assert(v.units.at(-1).p.endsWith('\u05c3'), v.ref); for (const u of v.units) assert(H.trope(u).name !== 'בלי טעם', v.ref + ' ' + u.p); }
+});
+test('חלוקה: הקטעים מכסים את הפסוק', () => {
+  for (const v of d.verses) for (const m of [4, 8]) {
+    const s = H.splitVerse(v.units, m); let e = -1;
+    for (const [a, b] of s) { assert.equal(a, e + 1); assert(b - a < m); e = b; }
+    assert.equal(e, v.units.length - 1);
+  }
+});
+test('הגייה: כתיב מלא של מנוע זיהוי מתקבל, מילה אחרת נדחית', () => {
+  const u = V('Deuteronomy 11:27').units;
+  const r = H.alignTranscript(u, 'את הברכה אשר תשמעו אל מצוות אדוני אלוהיכם אשר אנוכי מצווה אתכם היום');
+  assert(r.every(x => x.score > 0.7), JSON.stringify(r));
+  const r2 = H.alignTranscript(u, 'את הקללה אשר תשמעו אל מצוות השם אלוקיכם אשר מצווה אתכם מחר');
+  assert(r2.at(-1).score < 0.5); assert(r2[u.findIndex(y => H.consonants(y.p) === 'אנכי')].score < 0.5);
+});
+test('הגייה: כל פסוק מול עצמו בלי ניקוד עובר, והסף מבדיל ממילים שכנות', () => {
+  let low = 0, n = 0, conf = 0;
+  for (const v of d.verses) {
+    const t = v.units.map(u => u.p.replace(/\u05be/g, ' ').replace(/[^א-ת ]/g, '')).join(' ');
+    for (const x of H.alignTranscript(v.units, t)) { n++; if (x.score < 0.65) low++; }
+    v.units.forEach((u, i) => { const w = v.units[(i + 1) % v.units.length]; if (H.consonants(w.p) !== H.consonants(u.p) && H.soundSim(H.expectedSounds(u.p), H.consonants(w.p)) >= 0.65) conf++; });
+  }
+  console.log({ n, low, conf }); assert.equal(low, 0); assert(conf / n < 0.03);
+});
+test('לימוד: הצלחות מאריכות, כישלון מקצר, ואפשר לסיים עליה', () => {
+  const sec = d.sections[0], st = L.newState(sec), words = {};
+  const go = f => { const us = L.unitsOf(d.verses, L.currentChunk(d.verses, sec, st).chunk); return L.applyAttempt(d.verses, sec, st, words, us.map(f)); };
+  assert.equal(go(() => true).move, 'stay'); assert.equal(go(() => true).move, 'up'); assert.equal(st.level, 2);
+  assert.equal(go(() => false).move, 'down'); assert.equal(st.level, 1);
+  const p = [...st.pos]; assert.equal(go(() => null).pct, null); assert.deepEqual(st.pos, p);
+  for (let i = 0; i < 60; i++) go(() => true);
+  assert.equal(st.level, L.LEVELS.length - 1); assert(L.sectionMastery(d.verses, sec, words) > 0.9);
+});

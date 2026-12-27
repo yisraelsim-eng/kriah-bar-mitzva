@@ -1,0 +1,600 @@
+import * as H from './hebrew.js';
+import * as L from './learn.js';
+import * as S from './store.js';
+import * as A from './audio.js';
+import * as SP from './speech.js';
+import { RATE, FPS } from './dsp.js';
+
+const set = S.settings, $ = q => document.querySelector(q);
+const main = $('#main');
+const PRON_OK = 0.72;
+let D, P, recs = new Map(), secId;
+
+// ---------- כלים ----------
+/** el('div.cls', {on..., attr}, ...children) */
+function el(tag, props = {}, ...kids) {
+  const [t, ...cls] = tag.split('.'), e = document.createElement(t);
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'style') e.style.cssText = v;
+    else if (k in e && typeof v !== 'string') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat(9).filter(x => x != null && x !== false));
+  return e;
+}
+const btn = (label, onclick, props = {}) => {
+  const { cls, key, ...p } = props;
+  // אחרי לחיצת עכבר מורידים מיקוד, כדי שמקש הרווח ימשיך להפעיל הקלטה ולא את הכפתור האחרון
+  return el('button' + (cls ? '.' + cls.replace(/ /g, '.') : ''), { type: 'button', ...p, onclick: e => { if (e.detail) e.currentTarget.blur(); onclick(e); } }, label, key && el('kbd', {}, key));
+};
+const say = t => { $('#live').textContent = t; };
+function ask(title, body, buttons) {
+  const d = $('#dlg');
+  return new Promise(res => {
+    d.replaceChildren(el('h2', {}, title), ...[].concat(body).map(p => (typeof p === 'string' ? el('p', {}, p) : p)),
+      el('div.row', {}, buttons.map(([l, v, cls]) => btn(l, () => { d.onclose = null; d.close(); res(v); }, { cls }))));
+    d.onclose = () => res(null);
+    d.showModal();
+  });
+}
+let wid = 0; const wait = new Map();
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+worker.onmessage = ({ data }) => { const w = wait.get(data.id); wait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.r); };
+const analyze = m => new Promise((ok, no) => { m.id = ++wid; wait.set(m.id, { ok, no }); worker.postMessage(m); });
+
+const sec = () => D.sections.find(s => s.id === secId);
+const state = () => (P.sections[secId] ||= L.newState(sec()));
+const saveP = () => S.saveProgress(D.id, P);
+const setS = o => { Object.assign(set, o); S.saveSettings(); };
+
+// ---------- קול המורה ----------
+const cache = new Map();
+async function teacher(v) {
+  const ref = D.verses[v].ref, r = recs.get(ref);
+  if (!r) return null;
+  let d = cache.get(ref);
+  if (!d || d.at !== r.at) {
+    d = { ...(await A.decode(r.blob)), at: r.at };
+    cache.set(ref, d);
+    if (cache.size > 10) cache.delete(cache.keys().next().value);
+  }
+  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr };
+}
+const evenMarks = (v, dur) => {
+  const w = v.units.map(H.durationWeight), sum = w.reduce((a, b) => a + b); let t = 0;
+  return [0, ...w.map(x => (t += x) / sum * dur)];
+};
+/** מחבר את חלקי המורה לקטע אחד. marks ביחס לתחילת הקטע. */
+async function teacherChunk(chunk) {
+  const parts = await Promise.all(chunk.map(([v]) => teacher(v)));
+  if (parts.some(p => !p)) return null;
+  const rate = parts[0].rate, hi = [], lo = [], marks = [], asr = []; let t = 0;
+  chunk.forEach(([, a, b], i) => {
+    const p = parts[i], s = Math.max(0, p.marks[a] - 0.04), e = Math.min(p.dur, p.marks[b + 1] + (b + 2 === p.marks.length ? 0.15 : 0.02));
+    let hiPart = p.pcm.subarray(s * p.rate | 0, e * p.rate | 0);
+    if (p.rate !== rate) { const src = hiPart; hiPart = Float32Array.from({ length: src.length * rate / p.rate | 0 }, (_, k) => src[k * p.rate / rate | 0]); }
+    hi.push(hiPart); lo.push(p.low.subarray(s * RATE | 0, e * RATE | 0));
+    for (let k = a; k <= b; k++) { marks.push(t + p.marks[k] - s); asr.push(p.asr?.[k] ?? null); }
+    if (i === chunk.length - 1) marks.push(t + p.marks[b + 1] - s);
+    t += e - s;
+  });
+  return { pcm: A.concat(hi), rate, low: A.concat(lo), marks, asr, dur: t };
+}
+
+// ---------- מסך הלימוד ----------
+let V = null; // {chunk, units, before, result, sel, student, busy}
+let helpHeld = false;
+function resetView() {
+  A.stopPlay();
+  const c = L.currentChunk(D.verses, sec(), state());
+  V = { ...c, units: L.unitsOf(D.verses, c.chunk), level: state().level, result: null, sel: null, student: null, msg: null, rec: null, busy: false };
+}
+const inChunk = (v, k) => V.chunk.some(([cv, a, b]) => cv === v && k >= a && k <= b);
+const uid = (v, k) => v + '-' + k;
+
+function sidebar(pick) {
+  return el('aside.side', {}, el('ul', {}, D.sections.map(s => {
+    const m = Math.round(L.sectionMastery(D.verses, s, P.words) * 100);
+    return el('li', {}, btn([el('b', {}, s.name), el('span', {}, m + '%'), el('i', { style: `--p:${m}%`, 'aria-hidden': 'true' })], () => pick(s.id), { 'aria-current': s.id === secId ? 'true' : null, title: s.ref }));
+  })));
+}
+function goSection(id) { secId = id; P.last = id; saveP(); resetView(); renderLearn(); }
+
+const wordEl = (v, k, txt) => el('span.w' + (inChunk(v, k) ? '' : '.dim'), { 'data-u': uid(v, k) }, txt);
+let wordMap; // פסוק -> [מילה בספר -> יחידה]
+function scrollLines() {
+  const [a, z] = sec().v, out = [];
+  wordMap ||= D.verses.map(v => v.units.flatMap((u, k) => H.scrollWords(u).map(t => [k, t])));
+  D.lines.forEach((l, li) => {
+    if (!l.frags.some(f => f.some(([v]) => v >= a && v <= z))) return;
+    const frags = l.frags.map(f => f.flatMap(([v, i, j]) => wordMap[v].slice(i, j + 1).map(([k, t]) => (v >= a && v <= z ? wordEl(v, k, t) : el('span.w.dim', {}, t)))));
+    // הפרשה מתחילה באמצע שורה: משאירים את המילים בסוף השורה, כמו בספר
+    const edge = li === 0 ? '.cut' : l.open || li === D.lines.length - 1 ? '.open' : '';
+    out.push(el('div.ln' + edge, {}, frags.flatMap((f, i) => [i ? el('span.gap') : null, ...f.flatMap((w, j) => (j ? [' ', w] : [w]))])));
+  });
+  return el('div.stam.lines', {}, out);
+}
+function fitLines(box) {
+  const lines = [...box.children], W = box.clientWidth;
+  box.style.fontSize = '40px';
+  lines.forEach(l => { l.style.cssText = 'width:max-content;letter-spacing:0'; l.querySelectorAll('.gap').forEach(g => { g.style.width = ''; }); });
+  const w = lines.map(l => l.getBoundingClientRect().width), max = Math.max(...w), fs = Math.min(72, 40 * W / max * 0.995);
+  lines.forEach((l, i) => {
+    // הסופר מותח אותיות כדי ליישר שורה; כאן מרווחים מעט בין האותיות
+    const slack = W - w[i] * fs / 40, n = l.textContent.length, gaps = l.querySelectorAll('.gap');
+    // בשורה עם רווח של פרשה סתומה, הרווח הוא שסופג את ההפרש
+    if (gaps.length) { l.style.cssText = ''; gaps.forEach(g => { g.style.width = 4.2 * fs + Math.max(0, slack) / gaps.length - 1 + 'px'; }); return; }
+    l.style.cssText = /open|cut/.test(l.className) ? '' : `letter-spacing:${Math.min(fs * 0.09, slack * 0.7 / n).toFixed(2)}px`;
+  });
+  box.style.fontSize = fs + 'px';
+}
+function flow(pointed) {
+  const out = [];
+  for (let v = sec().v[0]; v <= sec().v[1]; v++) {
+    const vs = D.verses[v];
+    if (pointed) out.push(el('span.vn' + (V.chunk.some(c => c[0] === v) ? '' : '.dim'), {}, vs.he.split(', ')[1]));
+    vs.units.forEach((u, k) => out.push(wordEl(v, k, pointed ? marksFor(u) : H.scrollWords(u).join(' ')), ' '));
+    if (vs.end === 'p') out.push(el('br')); else if (vs.end === 's' && !pointed) out.push(el('span.gap'));
+  }
+  return el('div.' + (pointed ? 'pointed' : 'stam'), { style: `font-size:${set.size}px` }, out);
+}
+function marksFor(u) {
+  let s = u.p + (u.paseq && set.taamim ? ' ׀' : '');
+  if (!set.taamim) s = H.stripTaamim(s).replace('\u05c3', '');
+  if (!set.nikud) s = H.stripNikud(s);
+  return s;
+}
+
+function renderLearn() {
+  if (!V) resetView();
+  const s = sec(), scroll = set.view === 'scroll', hasLines = s.kind === 'torah' && D.lines.length;
+  const opt = (label, k) => btn(label, () => { setS({ [k]: !set[k] }); renderLearn(); }, { 'aria-pressed': String(!!set[k]) });
+  const view = (label, v) => btn(label, () => { setS({ view: v }); renderLearn(); }, { 'aria-pressed': String(set.view === v) });
+  const sized = !scroll || !set.lines || !hasLines;
+  const text = scroll ? (set.lines && hasLines ? scrollLines() : flow(false)) : flow(true);
+  text.addEventListener('click', e => { const u = e.target.closest('[data-u]'); if (u) clickWord(...u.dataset.u.split('-').map(Number)); });
+  const scroller = el('div.scroller', {}, el('div.klaf', {}, text));
+  main.replaceChildren(sidebar(goSection), el('section.learn', { 'aria-label': 'לימוד ' + s.name },
+    el('div.bar', {}, el('h2', {}, s.name), el('span.muted', {}, s.ref), el('span.sp'),
+      el('span.seg', {}, view('ספר תורה', 'scroll'), view('ניקוד וטעמים', 'pointed')),
+      scroll ? [hasLines && opt('שורות כמו בספר', 'lines'), opt('עזר לקטע', 'help')] : [opt('ניקוד', 'nikud'), opt('טעמים', 'taamim')],
+      sized && el('span.seg', {}, btn('א−', () => resize(-4), { 'aria-label': 'כתב קטן יותר' }), btn('א+', () => resize(4), { 'aria-label': 'כתב גדול יותר' }))),
+    scroller, el('div.dock', { id: 'dock' })));
+  if (text.classList.contains('lines')) fitLines(text);
+  renderDock(); paint();
+  main.querySelector('.w:not(.dim)')?.scrollIntoView({ block: 'center' });
+}
+const resize = d => { setS({ size: Math.max(28, Math.min(88, set.size + d)) }); renderLearn(); };
+
+function paint() {
+  const R = V.result;
+  V.units.forEach(({ v, k }, i) => {
+    document.querySelectorAll(`.scroller [data-u="${uid(v, k)}"], .helper [data-u="${uid(v, k)}"]`).forEach(e => {
+      e.classList.toggle('good', !!R && R.marks[i] === true); e.classList.toggle('bad', !!R && R.marks[i] === false);
+      e.classList.toggle('unk', !!R && R.marks[i] === null); e.classList.toggle('sel', V.sel === i);
+    });
+  });
+}
+function highlight(marks) {
+  let last = -1;
+  return t => {
+    const i = marks ? marks.findLastIndex(m => m <= t + 0.02) : -1;
+    if (i === last) return; last = i;
+    main.querySelectorAll('.w.now').forEach(e => e.classList.remove('now'));
+    const u = V.units[i]; if (u) main.querySelectorAll(`[data-u="${uid(u.v, u.k)}"]`).forEach(e => e.classList.add('now'));
+  };
+}
+const clearNow = () => main.querySelectorAll('.w.now').forEach(e => e.classList.remove('now'));
+
+function clickWord(v, k) {
+  if (V.rec || V.busy) return;
+  if (!inChunk(v, k)) { const st = state(); st.pos = [v, k]; st.streak = 0; saveP(); resetView(); renderLearn(); return; }
+  V.sel = V.units.findIndex(x => x.v === v && x.k === k);
+  if (V.sel === -1) return;
+  renderDock(); paint();
+}
+
+async function playTeacher(only) {
+  if (V.rec || V.busy) return;
+  if (A.isPlaying()) { A.stopPlay(); return; }
+  const me = V, t = await teacherChunk(V.chunk);
+  if (!t || me !== V) return;
+  const [s, e] = only == null ? [0, t.dur] : [t.marks[only], t.marks[only + 1]];
+  const hl = highlight(t.marks);
+  const p = A.play(t.pcm.subarray(s * t.rate | 0, e * t.rate | 0), t.rate, { speed: set.speed, onTime: x => hl(x + s) });
+  renderDock(); const full = await p; clearNow();
+  if (me !== V || V.rec) return;
+  renderDock();
+  if (full && set.auto && only == null) toggleRecord();
+}
+async function playStudent(only) {
+  if (V.rec || V.busy || !V.student) return;
+  if (A.isPlaying()) { A.stopPlay(); return; }
+  const me = V, { pcm, rate, dur } = V.student, w = only == null ? null : V.result?.mel?.[only];
+  if (only != null && w?.t0 == null) return;
+  const [s, e] = w ? [Math.max(0, w.t0 - 0.05), Math.min(dur, w.t1 + 0.05)] : [0, dur];
+  const p = A.play(pcm.subarray(s * rate | 0, e * rate | 0), rate, {});
+  renderDock(); await p; if (me === V && !V.rec) renderDock();
+}
+
+async function asrConsent() {
+  if (set.asr !== null || !SP.supported) return;
+  const r = await ask('לבדוק גם את ההגייה?', [
+    'בדיקת ההגייה משתמשת בזיהוי הדיבור של הדפדפן. בזמן הקריאה הקול נשלח לשרתים של יצרן הדפדפן (ב-Chrome זו Google) וחוזר כטקסט.',
+    'בלי זה האתר בודק רק את המנגינה, והכול נשאר במחשב. את הבחירה אפשר לשנות בהגדרות. כדאי להחליט עם ההורים.',
+  ], [['לבדוק גם הגייה', true, 'main'], ['רק מנגינה', false]]);
+  if (r !== null) setS({ asr: r });
+}
+async function toggleRecord() {
+  if (V.busy) return;
+  if (V.rec) return finishRecord();
+  if (V.result) retry();
+  A.stopPlay();
+  const me = V;
+  me.busy = true;
+  try {
+    await asrConsent();
+    const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; });
+    if (me !== V) { m.stop(); return; }
+    V.rec = { m, asr: set.asr ? SP.listen(m.track) : null };
+    V.msg = null; V.sel = null;
+  } catch (e) { me.msg = { err: e.message }; }
+  me.busy = false; renderDock(); paint();
+}
+async function finishRecord() {
+  const me = V, { m, asr } = V.rec;
+  V.rec = null; V.busy = true; renderDock();
+  try {
+    const [{ blob }, heard] = await Promise.all([m.stop(), asr?.stop()]);
+    const st = me.student = await A.decode(blob), t = await teacherChunk(me.chunk);
+    const cmp = await analyze({ type: 'compare', s: st.low, t: t?.low, marks: t?.marks, strict: set.strict });
+    if (me !== V) return;
+    if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר בהגדרות, ולקרוא קרוב אליו.' };
+    else grade(cmp, heard, t);
+  } catch (e) { me.msg = { err: 'הבדיקה נכשלה: ' + e.message + '. אפשר לנסות שוב.' }; }
+  me.busy = false;
+  if (me === V) { renderDock(); paint(); refreshSide(); }
+}
+
+function grade(cmp, heard, t) {
+  const units = V.units.map(x => x.u), n = units.length;
+  let pron = null;
+  if (heard?.alts.length) {
+    pron = units.map(() => ({ score: 0, heard: '' }));
+    for (const a of heard.alts) H.alignTranscript(units, a, set.havara).forEach((r, i) => { if (r.score > pron[i].score || !pron[i].heard) pron[i] = r; });
+  }
+  const mel = cmp.words || null;
+  const res = units.map((_, i) => {
+    const m = mel?.[i];
+    let p = pron ? pron[i].score >= PRON_OK : null, mm = m ? m.ok : null, why = null;
+    // אם המנוע לא זיהה את המילה גם אצל המורה, אי אפשר להאשים את התלמיד
+    if (p === false && t?.asr[i] != null && t.asr[i] < PRON_OK) { p = null; why = 'teacher'; }
+    if (m?.skipped) { if (p) mm = null; else { p = false; why = 'skipped'; } }
+    return { p, m: mm, why };
+  });
+  V.result = {
+    parts: res, pron, mel, line: cmp.line, marks: res.map(r => (r.p === false || r.m === false ? false : r.p || r.m ? true : null)),
+    tm: t?.marks, asrError: heard?.error, asrEmpty: !!heard && !heard.alts.length,
+  };
+  V.before = structuredClone({ st: state(), words: P.words });
+  apply();
+}
+function apply() {
+  Object.assign(state(), structuredClone(V.before.st)); P.words = structuredClone(V.before.words);
+  const st = state();
+  // הקטע המוצג הוא הקובע, גם אם אורך הקטע השתנה בניסיון הקודם
+  V.outcome = L.applyAttempt(D.verses, sec(), st, P.words, V.result.marks);
+  if (V.outcome.pct !== null) st.at = Date.now();
+  saveP();
+}
+function fixMark(i, ok) { V.result.marks[i] = ok; V.result.parts[i].fixed = ok; apply(); renderDock(); paint(); refreshSide(); }
+function markAll(ok) { V.result.marks = V.result.marks.map(() => ok); apply(); renderDock(); paint(); refreshSide(); }
+function refreshSide() { main.querySelector('.side')?.replaceWith(sidebar(goSection)); }
+
+/** אותו קטע שוב (גם אם הרמה כבר עלתה), או לפי ההמלצה. */
+function retry() {
+  const st = state(), { chunk, level } = V, o = V.outcome;
+  // כשהמערכת קיצרה את הקטע, "שוב" פירושו הקטע הקצר
+  if (o?.move !== 'down') { st.pos = [chunk[0][0], chunk[0][1]]; st.level = level; saveP(); }
+  resetView(); renderLearn();
+}
+function next() { resetView(); renderLearn(); }
+function step(d) {
+  const st = state(), cs = L.chunks(D.verses, sec().v, V.level), i = Math.max(0, Math.min(cs.length - 1, V.index + d));
+  st.level = V.level; st.pos = [cs[i][0][0], cs[i][0][1]]; saveP(); resetView(); renderLearn();
+}
+function weakest() {
+  const st = state(), cs = L.chunks(D.verses, sec().v, V.level);
+  const score = c => { const us = L.unitsOf(D.verses, c); return us.reduce((s, { v, k }) => s + (P.words[D.verses[v].ref]?.[k] || 0), 0) / us.length; };
+  const w = cs.map(score), i = w.indexOf(Math.min(...w));
+  st.level = V.level; st.pos = [cs[i][0][0], cs[i][0][1]]; saveP(); resetView(); renderLearn();
+}
+function changeLevel(d) {
+  const st = state();
+  st.pos = [V.chunk[0][0], V.chunk[0][1]]; st.level = Math.max(0, Math.min(L.LEVELS.length - 1, V.level + d)); st.streak = 0; saveP(); resetView(); renderLearn();
+}
+
+function renderDock() {
+  const dock = $('#dock'); if (!dock) return;
+  const hasT = V.chunk.every(([v]) => recs.has(D.verses[v].ref)), R = V.result, playing = A.isPlaying(), kids = [];
+  if (set.view === 'scroll' && (set.help || helpHeld)) kids.push(el('div.helper', {}, V.units.flatMap(({ u, v, k }) => [el('span.w', { 'data-u': uid(v, k) }, u.p + (u.paseq ? ' ׀' : '')), ' '])));
+
+  if (V.busy) kids.push(el('p.msg', {}, V.student || !V.rec ? 'רגע, בודק…' : ''));
+  else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, 'עכשיו קוראים. בסיום לוחצים שוב.'), el('span.meter', {}, el('i', { id: 'meter' }))));
+  else if (V.msg?.err) kids.push(el('p.msg.err', { role: 'alert' }, V.msg.err));
+  else if (R) kids.push(...resultView(R));
+  else if (!hasT) kids.push(el('p', {}, 'לקטע הזה עוד אין הקלטה של המורה, ולכן אי אפשר לשמוע אותו או לבדוק מנגינה. ', el('a', { href: '#teacher' }, 'להקלטה או לייבוא קובץ')));
+  if (V.sel != null && !V.rec && !V.busy) kids.push(detail(V.sel, hasT));
+
+  const o = V.outcome, good = R && o?.next;
+  kids.push(el('div.row', {},
+    btn(playing ? 'עצור' : 'לשמוע את המורה', () => playTeacher(), { cls: 'big' + (!R && hasT ? ' main' : ''), key: R ? null : 'Enter', disabled: !hasT || !!V.rec || V.busy }),
+    btn(V.rec ? 'סיימתי לקרוא' : R ? 'לקרוא שוב' : 'לקרוא', toggleRecord, { cls: 'big rec' + (V.rec ? ' on' : ''), key: 'רווח', disabled: V.busy }),
+    V.student && btn('לשמוע אותי', () => playStudent(), { cls: 'big', disabled: !!V.rec || V.busy }),
+    R && btn(good ? 'לקטע הבא' : o?.move === 'down' ? 'לקטע קצר יותר' : 'להמשיך בכל זאת', () => (good || o?.move === 'down' ? next() : step(1)), { cls: 'big' + (good || o?.move === 'down' ? ' main' : ''), key: 'Enter' }),
+    el('span.sp'),
+    el('label', {}, el('span.sr', {}, 'מהירות המורה'), el('select', { onchange: e => setS({ speed: +e.target.value }) }, [[0.7, 'איטי מאוד'], [0.85, 'איטי'], [1, 'מהירות רגילה']].map(([v, l]) => el('option', { value: String(v), selected: set.speed === v }, l)))),
+  ));
+  if (!V.rec && !V.busy) kids.push(el('div.row', {},
+    btn('הקטע הקודם', () => step(-1), { cls: 'quiet', disabled: V.index === 0 }),
+    el('span.muted', {}, `קטע ${V.index + 1} מתוך ${V.count} · אורך: ${L.LEVELS[V.level].name}`),
+    btn('הקטע הבא', () => step(1), { cls: 'quiet', disabled: V.index >= V.count - 1 }),
+    btn('לקטע החלש ביותר', weakest, { cls: 'quiet' }),
+    el('span.sp'),
+    btn('קטעים קצרים יותר', () => changeLevel(-1), { cls: 'quiet', disabled: V.level === 0 }),
+    btn('קטעים ארוכים יותר', () => changeLevel(1), { cls: 'quiet', disabled: V.level === L.LEVELS.length - 1 })));
+  dock.replaceChildren(...kids);
+}
+function resultView(R) {
+  const n = R.marks.length, ok = R.marks.filter(x => x === true).length, bad = R.marks.filter(x => x === false).length, unk = n - ok - bad, o = V.outcome, out = [];
+  if (ok + bad === 0) {
+    out.push(el('p.msg', {}, 'הקריאה הוקלטה, אבל לא היה אפשר לבדוק אותה. ', reason(R)),
+      el('div.row', {}, el('span', {}, 'אפשר להקשיב ולהחליט לבד:'), btn('נקרא נכון', () => markAll(true)), btn('עוד לא', () => markAll(false))));
+    return out;
+  }
+  const move = o.pct === null ? 'פחות מחצי מהמילים נבדקו, ולכן ההתקדמות לא השתנתה.' : o.move === 'up' ? 'הקטעים מתארכים.' : o.move === 'down' ? 'נתרגל קטע קצר יותר, מהמקום שבו היה קשה.' : o.next ? 'אפשר להמשיך.' : 'כדאי לשמוע שוב את המורה ולקרוא עוד פעם.';
+  out.push(el('div.row', {}, el('p.msg', {}, el('b', {}, `${ok} מתוך ${ok + bad} מילים נכונות. `), move), el('span.sp'), R.line && btn('קו המנגינה', () => { V.showLine = !V.showLine; renderDock(); }, { 'aria-pressed': String(!!V.showLine) })));
+  const notes = [bad && 'לחיצה על מילה אדומה מראה מה נשמע אחרת.', unk && `${unk} מילים באפור לא נבדקו.`, (R.asrEmpty || R.asrError || !R.pron || !R.mel) && reason(R)].filter(Boolean);
+  if (notes.length) out.push(el('p.muted', {}, notes.join(' ')));
+  if (V.showLine && R.line) out.push(pitchChart(R));
+  say(`${ok} מתוך ${ok + bad} מילים נכונות. ${move}`);
+  return out;
+}
+function reason(R) {
+  const a = [];
+  if (!R.pron) a.push(!SP.supported ? 'הדפדפן הזה לא מזהה דיבור, ולכן ההגייה לא נבדקה. ב-Chrome או Edge זה אפשרי.' : !set.asr ? 'בדיקת ההגייה כבויה בהגדרות.' : R.asrError === 'network' ? 'שירות זיהוי הדיבור לא זמין כרגע, ולכן ההגייה לא נבדקה.' : R.asrError ? 'זיהוי הדיבור לא פעל, ולכן ההגייה לא נבדקה.' : 'זיהוי הדיבור לא הבין את הקריאה, ולכן ההגייה לא נבדקה.');
+  if (!R.mel) a.push('אין הקלטה של המורה, ולכן המנגינה לא נבדקה.');
+  return a.join(' ');
+}
+function detail(i, hasT) {
+  const { u } = V.units[i], R = V.result, r = R?.parts[i], lines = [];
+  if (r) {
+    if (r.fixed != null) lines.push(r.fixed ? 'סומן ידנית כנכון.' : 'סומן ידנית כטעות.');
+    else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה בקריאה.');
+    else {
+      if (r.p === true) lines.push('ההגייה זוהתה.');
+      if (r.p === false) lines.push(R.pron[i].heard ? `הגייה: נשמע "${R.pron[i].heard}".` : 'הגייה: המילה לא זוהתה.');
+      if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי המנוע לא מזהה את המילה הזאת גם אצל המורה.');
+      if (r.m === true) lines.push('המנגינה קרובה למורה.');
+      if (r.m === false) lines.push(`מנגינה: רחוקה מהמורה בכ-${R.mel[i].err.toFixed(1)} חצאי טונים בממוצע.`);
+      if (r.p === null && r.m === null && !lines.length) lines.push('המילה לא נבדקה.');
+    }
+  }
+  return el('div.detail', {}, el('span.wd', {}, u.p), el('span', {}, 'טעם: ', el('b', {}, H.trope(u).name)), u.k && el('span', {}, `כתוב "${u.k}" וקוראים כמו כאן`), lines.length ? el('span', {}, lines.join(' ')) : null,
+    el('span.sp'), hasT && btn('המילה אצל המורה', () => playTeacher(i)), R?.mel?.[i]?.t0 != null && btn('המילה אצלי', () => playStudent(i)),
+    R && R.marks[i] !== true && btn('נקרא נכון, לסמן בירוק', () => fixMark(i, true)), R && R.marks[i] === true && btn('לסמן כטעות', () => fixMark(i, false)));
+}
+/** שני קווי הגובה, מימין לשמאל כמו הטקסט. */
+function pitchChart(R) {
+  const NS = 'http://www.w3.org/2000/svg', sv = (t, a, ...k) => { const e = document.createElementNS(NS, t); for (const x in a) e.setAttribute(x, a[x]); e.append(...k); return e; };
+  const { t, s } = R.line, n = t.length, W = Math.max(($('#dock').clientWidth || 1000) - 60, V.units.length * 62), HT = 120, x = f => W - 8 - f / n * (W - 16);
+  const vals = [...t, ...s].filter(v => v !== null).sort((a, b) => a - b), lo = vals[vals.length * 0.02 | 0] - 1, hi = vals[vals.length * 0.98 | 0] + 1;
+  const y = v => 6 + (HT - 12) * (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo));
+  const path = a => { let d = '', pen = false; a.forEach((v, i) => { if (v === null) pen = false; else { d += (pen ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; } }); return d; };
+  const svg = sv('svg', { width: W, height: HT + 44, role: 'img', 'aria-label': 'קו הגובה של המורה ושל התלמיד לאורך הקטע' });
+  R.tm.slice(0, -1).forEach((m, i) => {
+    const a = x(m * FPS), b = x(R.tm[i + 1] * FPS);
+    if (R.parts[i].m === false) svg.append(sv('rect', { x: b, y: 0, width: Math.max(0, a - b), height: HT, fill: '#c01f2e14' }));
+    if (i) svg.append(sv('line', { x1: a, x2: a, y1: 0, y2: HT, stroke: '#d9dfe7' }));
+    svg.append(sv('text', { x: (a + b) / 2, y: HT + 26, 'text-anchor': 'middle', 'font-size': 21, class: R.marks[i] === false ? 'bad' : '' }, V.units[i].u.p));
+  });
+  svg.append(sv('path', { d: path(t), fill: 'none', stroke: '#224f86', 'stroke-width': 3, 'stroke-linecap': 'round' }), sv('path', { d: path(s), fill: 'none', stroke: '#b05a00', 'stroke-width': 2.5, 'stroke-linecap': 'round' }));
+  return el('div', {}, el('div.legend', {}, el('span', { style: '--c:#224f86' }, 'המורה'), el('span', { style: '--c:#b05a00' }, 'אני, מוזז לסולם של המורה')), el('div.pitch', {}, svg));
+}
+
+// ---------- הקלטות המורה ----------
+let TT = null; // {v, rec, busy, msg, marking}
+function goVerse(v) { A.stopPlay(); TT = { v }; renderTeacher(); }
+function renderTeacher() {
+  TT ||= { v: firstMissing(sec().v) ?? sec().v[0] };
+  const [a, z] = sec().v, vs = D.verses[TT.v], r = recs.get(vs.ref), total = D.verses.filter(v => recs.has(v.ref)).length;
+  const words = vs.units.flatMap((u, k) => [el('span.w', { 'data-u': uid(TT.v, k), onclick: () => r && !TT.rec && !TT.marking && playVerse(k) }, u.p + (u.paseq ? ' ׀' : '')), ' ']);
+  const idle = !TT.rec && !TT.busy && !TT.marking;
+  const input = (label, k, placeholder, list) => el('label', {}, label, el('input', { type: 'text', value: set[k], placeholder, list, oninput: e => setS({ [k]: e.target.value }) }));
+  main.replaceChildren(sidebar(id => { secId = id; resetView(); TT = null; A.stopPlay(); renderTeacher(); }), el('section.page', {},
+    el('h2', {}, 'הקלטות המורה'),
+    el('p', {}, `קוראים כל פסוק למיקרופון, בקצב שמתאים ללימוד. הוקלטו ${total} מתוך ${D.verses.length} פסוקים.`),
+    el('div.form', {}, input('מי מקליט', 'reader', 'שם'), input('נוסח', 'nusach', 'לפי מי שמקליט', 'nus'),
+      el('datalist', { id: 'nus' }, ['אשכנזי', 'אשכנזי ליטאי', 'ספרדי ירושלמי', 'מרוקאי', 'תוניסאי', 'עיראקי', 'תימני', 'פרסי', 'איטלקי'].map(x => el('option', { value: x }))),
+      havaraField(),
+      btn('לשמור הקלטות לקובץ', doExport, { disabled: !recs.size }), btn('לטעון הקלטות מקובץ', () => fileIn.click())),
+    el('div.rec-cur', {},
+      el('h3', { style: 'margin:0' }, `${sec().name} · ${vs.he}`),
+      el('div.txt', {}, words),
+      TT.msg && el('p.msg' + (TT.msg.err ? '.err' : ''), { role: 'status' }, TT.msg.err || TT.msg.ok),
+      TT.marking && el('p.msg', {}, `לוחצים על רווח ברגע שמתחילה כל מילה. המילה הבאה: `, el('b', {}, vs.units[TT.marking.length]?.p || '')),
+      el('div.row', {},
+        TT.marking ? btn('ביטול', () => { TT.marking = null; A.stopPlay(); renderTeacher(); }) : [
+          btn(TT.rec ? 'לעצור' : r ? 'להקליט מחדש' : 'להקליט', recordTeacher, { cls: 'big rec' + (TT.rec ? ' on' : ''), key: 'רווח', disabled: TT.busy }),
+          TT.rec && el('span.meter', {}, el('i', { id: 'meter' })),
+          r && idle && btn(A.isPlaying() ? 'עצור' : 'לשמוע', () => playVerse(), { cls: 'big' }),
+          r && idle && btn('לסמן מתי מתחילה כל מילה', markWords),
+          r && idle && btn('למחוק', delVerse),
+          idle && btn('לפסוק הבא', () => TT.v < z && goVerse(TT.v + 1), { cls: 'big' + (r ? ' main' : ''), key: 'Enter', disabled: TT.v >= z })]),
+      r && idle && el('p.muted', { style: 'margin-top:10px' }, r.manual ? 'גבולות המילים סומנו ידנית.' : 'גבולות המילים נקבעו בניחוש אוטומטי. אם בהשמעה ההדגשה לא זזה יחד עם הקול, כדאי לסמן אותם: הבדיקה של התלמיד נשענת עליהם.')),
+    el('h3', {}, 'פסוקי ' + sec().name),
+    el('div.vlist', {}, D.verses.slice(a, z + 1).map((v, i) => { const x = recs.get(v.ref); return btn(v.he, () => !TT.rec && !TT.busy && goVerse(a + i), { cls: x ? 'has' + (x.manual ? ' man' : '') : '', 'aria-current': a + i === TT.v ? 'true' : null, title: x ? (x.manual ? 'מוקלט, מילים מסומנות' : 'מוקלט') : 'עוד לא הוקלט' }); })),
+    el('p.muted', {}, 'פסוק כחול כבר הוקלט. ✓ פירושו שגם המילים סומנו ידנית.')));
+}
+const firstMissing = ([a, z]) => { for (let v = a; v <= z; v++) if (!recs.has(D.verses[v].ref)) return v; return null; };
+const havaraField = () => el('label', {}, 'הברה', el('select', { onchange: e => setS({ havara: e.target.value }) }, [['israeli', 'ישראלית'], ['ashkenazi', 'אשכנזית (ת רפה = ס)']].map(([v, l]) => el('option', { value: v, selected: set.havara === v }, l))));
+
+async function recordTeacher() {
+  if (TT.busy || TT.marking) return;
+  const me = TT, vs = D.verses[me.v];
+  if (!me.rec) {
+    A.stopPlay(); me.busy = true;
+    if (!recs.size) { navigator.storage?.persist?.(); await asrConsent(); }
+    try { const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; }); me.rec = { m, asr: set.asr ? SP.listen(m.track) : null }; me.msg = null; }
+    catch (e) { me.msg = { err: e.message }; }
+    me.busy = false; if (TT === me) renderTeacher(); return;
+  }
+  const { m, asr } = me.rec; me.rec = null; me.busy = true; me.msg = { ok: 'שומר…' }; renderTeacher();
+  try {
+    const [{ blob, clipped }, heard] = await Promise.all([m.stop(), asr?.stop()]);
+    const d = await A.decode(blob);
+    const marks = await analyze({ type: 'guess', pcm: d.low, weights: vs.units.map(H.durationWeight) });
+    if (!marks) throw new Error('כמעט לא נשמע קול. הפסוק לא נשמר');
+    let sc = null;
+    if (heard?.alts.length) { sc = vs.units.map(() => 0); for (const a of heard.alts) H.alignTranscript(vs.units, a, set.havara).forEach((r, i) => { sc[i] = Math.max(sc[i], +r.score.toFixed(2)); }); }
+    const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, at: Date.now() };
+    await S.putRec(rec); recs.set(vs.ref, rec);
+    me.msg = clipped ? { err: 'נשמר, אבל הקול היה חזק מדי ונחתך. כדאי להתרחק מעט מהמיקרופון ולהקליט שוב.' } : { ok: 'נשמר.' };
+  } catch (e) { me.msg = { err: e.name === 'QuotaExceededError' ? 'אין מקום פנוי בדפדפן. ההקלטה לא נשמרה.' : e.message + '.' }; }
+  me.busy = false; if (TT === me) renderTeacher();
+}
+async function playVerse(k) {
+  if (A.isPlaying()) { A.stopPlay(); return; }
+  const me = TT, t = await teacher(me.v); if (!t) return;
+  const [s, e] = k == null ? [0, t.dur] : [t.marks[k], t.marks[k + 1]];
+  let last;
+  const p = A.play(t.pcm.subarray(s * t.rate | 0, e * t.rate | 0), t.rate, { onTime: x => {
+    const i = t.marks.findLastIndex(m => m <= x + s + 0.02); if (i === last) return; last = i;
+    clearNow(); main.querySelector(`[data-u="${uid(me.v, i)}"]`)?.classList.add('now');
+  } });
+  if (k == null) renderTeacher(); await p; clearNow(); if (TT === me && k == null && !me.rec && !me.busy) renderTeacher();
+}
+async function markWords() {
+  const me = TT, t = await teacher(me.v), n = D.verses[me.v].units.length; if (!t) return;
+  me.marking = []; me.msg = null; renderTeacher();
+  await A.play(t.pcm, t.rate, { speed: 0.75 });
+  if (TT !== me || !me.marking) return;
+  const got = me.marking; me.marking = null;
+  if (got.length === n) {
+    const r = { ...recs.get(D.verses[me.v].ref), marks: [...got, Math.max(got.at(-1) + 0.1, t.marks.at(-1))], manual: true, at: Date.now() };
+    await S.putRec(r); recs.set(r.ref, r); me.msg = { ok: 'הסימון נשמר. אפשר לשמוע ולוודא שההדגשה זזה עם הקול.' };
+  } else me.msg = { err: `סומנו ${got.length} מתוך ${n} מילים, ולכן נשאר הסימון הקודם. אפשר לנסות שוב.` };
+  renderTeacher();
+}
+function tapWord() {
+  const n = D.verses[TT.v].units.length, t = Math.max(0, A.playTime() - 0.1); // זמן תגובה, בהשמעה מואטת
+  if (TT.marking.length < n && t > (TT.marking.at(-1) ?? -1) + 0.05) TT.marking.push(t);
+  main.querySelector('.rec-cur .msg b')?.replaceChildren(D.verses[TT.v].units[TT.marking.length]?.p || 'זהו, הכול סומן');
+  clearNow(); main.querySelector(`[data-u="${uid(TT.v, TT.marking.length - 1)}"]`)?.classList.add('now');
+}
+async function delVerse() {
+  const ref = D.verses[TT.v].ref;
+  if (!await ask('למחוק את ההקלטה?', `ההקלטה של פסוק ${D.verses[TT.v].he} תימחק מהמחשב הזה.`, [['למחוק', true, 'main'], ['ביטול', false]])) return;
+  await S.delRec(ref); recs.delete(ref); TT.msg = null; renderTeacher();
+}
+async function doExport() {
+  const b = await S.exportFile(D.id), a = el('a', { href: URL.createObjectURL(b), download: `הקלטות ${D.title}${set.reader ? ' - ' + set.reader.replace(/[\\/:*?"<>|]/g, '') : ''}.json` });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const fileIn = el('input', { type: 'file', accept: '.json,application/json', onchange: async () => {
+  const f = fileIn.files[0]; fileIn.value = ''; if (!f) return;
+  const say2 = m => { if (location.hash === '#teacher') { TT ||= { v: sec().v[0] }; TT.msg = m; renderTeacher(); } };
+  try {
+    const j = await S.readImport(f), clash = j.items.filter(i => recs.has(i.ref)).length;
+    // סימוני זמן שלא מתאימים לטקסט היו מפילים את הבדיקה
+    const known = new Map(D.verses.map(v => [v.ref, v.units.length]));
+    for (const i of j.items) { const n = known.get(i.ref); if (n && (i.marks?.length !== n + 1 || i.marks.some((x, k) => !(x >= (k ? i.marks[k - 1] : 0))))) i.marks = null; if (n && i.asr?.length !== n) i.asr = null; }
+    let mode = 'all';
+    if (clash) mode = await ask('יש כבר הקלטות לחלק מהפסוקים', `בקובץ ${j.items.length} פסוקים${j.reader ? ' של ' + j.reader : ''}. ל-${clash} מהם כבר יש הקלטה במחשב הזה.`, [['להחליף בהקלטות מהקובץ', 'all', 'main'], ['להוסיף רק מה שחסר', 'new'], ['ביטול', null]]);
+    if (!mode) return;
+    let n = 0;
+    for (const i of j.items) if (mode === 'all' || !recs.has(i.ref)) { i.at = Date.now(); await S.putRec(i); recs.set(i.ref, i); n++; }
+    if (mode === 'all') setS({ reader: j.reader, nusach: j.nusach, havara: j.havara });
+    navigator.storage?.persist?.(); cache.clear();
+    say2({ ok: `נטענו ${n} הקלטות${j.reader ? ' של ' + j.reader : ''}.` });
+  } catch (e) { say2({ err: e.name === 'QuotaExceededError' ? 'אין מספיק מקום פנוי בדפדפן, ורק חלק מההקלטות נטענו.' : e.message }); }
+} });
+
+// ---------- התקדמות ----------
+function renderProgress() {
+  const open = (id, v) => { secId = id; if (v != null) state().pos = [v, 0]; P.last = id; saveP(); V = null; location.hash = '#learn'; };
+  main.replaceChildren(el('section.page', {}, el('h2', {}, 'התקדמות'),
+    el('p', { style: 'margin-bottom:16px' }, 'כל ריבוע הוא פסוק, וככל שהוא כהה יותר הוא מוכר יותר. לחיצה פותחת את הפסוק ללימוד.'),
+    el('table', {}, el('thead', {}, el('tr', {}, ['', 'ידיעה', 'פסוקים', 'אורך קטע', 'תרגול אחרון'].map(h => el('th', {}, h)))),
+      el('tbody', {}, D.sections.map(s => {
+        const st = P.sections[s.id], m = L.sectionMastery(D.verses, s, P.words);
+        return el('tr', {}, el('td', {}, el('b', {}, s.name), el('div.muted', {}, s.ref)), el('td', {}, Math.round(m * 100) + '%'),
+          el('td', {}, el('div.cells', {}, D.verses.slice(s.v[0], s.v[1] + 1).map((v, i) => { const x = Math.round(L.verseMastery(v, P.words) * 100); return btn('', () => open(s.id, s.v[0] + i), { style: `--p:${x}%`, title: `${v.he}: ${x}%`, 'aria-label': `${v.he}: ${x}%` }); }))),
+          el('td', {}, st?.attempts ? L.LEVELS[st.level].name : 'עוד לא התחיל'), el('td', {}, st?.at ? new Date(st.at).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) : ''));
+      }))),
+    el('p.muted', { style: 'margin-top:14px' }, 'פסוקי המפטיר הם סוף השביעי, ולכן הם מתקדמים יחד. ההתקדמות נשמרת רק בדפדפן ובמחשב הזה.')));
+}
+
+// ---------- הגדרות ----------
+async function renderSettings() {
+  const pick = (k, opts) => el('span.seg', {}, opts.map(([v, l]) => btn(l, () => { setS({ [k]: v }); renderSettings(); }, { 'aria-pressed': String(set[k] === v) })));
+  const mics = (await navigator.mediaDevices?.enumerateDevices().catch(() => []) || []).filter(d => d.kind === 'audioinput' && d.deviceId);
+  if (location.hash !== '#settings') return;
+  main.replaceChildren(el('section.page', {}, el('h2', {}, 'הגדרות'),
+    el('div.field', {}, el('b', {}, 'הנוסח'), el('p', {}, set.reader || set.nusach ? `ההקלטות: ${[set.reader, set.nusach && 'נוסח ' + set.nusach].filter(Boolean).join(', ')}.` : 'הנוסח נקבע לפי מי שמקליט, ועוד לא נרשם.'), el('div.form', { style: 'margin:0' }, el('label', {}, 'נוסח', el('input', { type: 'text', value: set.nusach, oninput: e => setS({ nusach: e.target.value }) })), havaraField()), el('small', {}, 'הנוסח הוא רישום בלבד: המנגינה נבדקת מול ההקלטה, בכל נוסח. ההברה משפיעה על בדיקת ההגייה.')),
+    el('div.field', {}, el('b', {}, 'בדיקת הגייה'), SP.supported ? el('div', {}, pick('asr', [[true, 'פעילה'], [false, 'כבויה']])) : el('p', {}, 'הדפדפן הזה לא תומך בזיהוי דיבור. ב-Chrome או Edge זה אפשרי.'), el('small', {}, 'כשהיא פעילה, הקול נשלח לזיהוי אצל יצרן הדפדפן. בדיקת המנגינה נעשית כולה במחשב.')),
+    el('div.field', {}, el('b', {}, 'כמה להקפיד על המנגינה'), el('div', {}, pick('strict', [['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'אם מילים שנקראו טוב מסומנות באדום, כדאי לעבור ל"מקל".')),
+    el('div.field', {}, el('b', {}, 'להתחיל להקליט לבד אחרי שהמורה מסיים'), el('div', {}, pick('auto', [[true, 'כן'], [false, 'לא']]))),
+    el('div.field', {}, el('b', {}, 'מיקרופון'), el('select', { onchange: e => { setS({ mic: e.target.value }); A.closeMic(); } }, el('option', { value: '' }, 'ברירת המחדל של המחשב'), mics.map((d, i) => el('option', { value: d.deviceId, selected: set.mic === d.deviceId }, d.label || 'מיקרופון ' + (i + 1)))), el('small', {}, 'אוזניות עם מיקרופון משפרות את הבדיקה.')),
+    el('div.field', {}, el('b', {}, 'כמה אפשר לסמוך על הבדיקה'), el('p', {}, el('a', { href: 'reliability.html' }, 'מסמך קצר על מה שהבדיקה יודעת ומה לא'))),
+    el('div.field', {}, el('b', {}, 'התחלה מחדש'), el('div', {}, btn('לאפס את ההתקדמות', async () => { if (await ask('לאפס את כל ההתקדמות?', 'הציונים ואורכי הקטעים בכל העליות יימחקו. ההקלטות יישארו.', [['לאפס', true, 'main'], ['ביטול', false]])) { P = { sections: {}, words: {}, last: null }; saveP(); V = null; renderSettings(); } }))),
+    el('p.muted', {}, 'הטקסט: "מקרא על פי המסורה" מתוך ', el('a', { href: 'https://www.sefaria.org/Deuteronomy.11.26-16.17' }, 'ספריא'), ', ברישיון CC BY-SA. ', el('a', { href: 'credits.html' }, 'פונטים ומקורות'))));
+}
+
+// ---------- ניווט ומקלדת ----------
+const VIEWS = { learn: () => { resetView(); renderLearn(); }, teacher: renderTeacher, progress: renderProgress, settings: renderSettings };
+function route() {
+  document.activeElement?.blur(); // כדי שמקש הרווח יפעיל הקלטה מיד אחרי מעבר בין מסכים
+  const v = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'learn';
+  if (V?.rec) { V.rec.asr?.stop(); V.rec.m.stop(); V.rec = null; V.busy = false; }
+  if (TT?.rec) { TT.rec.asr?.stop(); TT.rec.m.stop(); TT = null; }
+  if (TT) TT.marking = null;
+  A.stopPlay();
+  document.querySelectorAll('#nav a').forEach(a => (a.hash === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  VIEWS[v]();
+}
+addEventListener('hashchange', route);
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || $('#dlg').open || e.target.closest('input,select,button,a,textarea')) return;
+  const h = location.hash.slice(1) || 'learn';
+  if (h === 'learn') {
+    if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) toggleRecord(); }
+    else if (e.key === 'Enter' && !e.repeat && !V.rec && !V.busy) { if (!V.result) playTeacher(); else if (V.outcome?.next || V.outcome?.move === 'down') next(); else step(1); }
+    else if (e.code === 'KeyG' && !helpHeld) { helpHeld = true; renderDock(); paint(); }
+  } else if (h === 'teacher') {
+    if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) TT.marking ? tapWord() : recordTeacher(); }
+    else if (e.key === 'Enter' && !e.repeat && !TT.rec && !TT.busy && !TT.marking && TT.v < sec().v[1]) goVerse(TT.v + 1);
+  }
+});
+addEventListener('keyup', e => { if (e.code === 'KeyG' && helpHeld) { helpHeld = false; if ($('#dock')) { renderDock(); paint(); } } });
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { const b = $('.stam.lines'); if (b) fitLines(b); }, 150); });
+
+(async () => {
+  try {
+    const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(u + ' ' + r.status); return r.json(); };
+    const man = await get('data/index.json'), want = new URLSearchParams(location.search).get('p');
+    D = await get(`data/${man.list.some(x => x.id === want) ? want : man.default}.json`);
+    P = S.loadProgress(D.id); secId = D.sections.some(s => s.id === P.last) ? P.last : D.sections[0].id;
+    const days = Math.round((new Date(D.date + 'T00:00') - new Date().setHours(0, 0, 0, 0)) / 864e5);
+    document.title = `${D.title} · קריאה בתורה`; $('#title').textContent = D.title;
+    $('#when').textContent = `בר מצווה בשבת ${D.hebrewDate}` + (days > 1 ? ` · עוד ${days} ימים` : days === 1 ? ' · מחר' : '');
+    try { recs = new Map((await S.allRecs()).map(r => [r.ref, r])); } catch { await ask('ההקלטות לא זמינות', 'הדפדפן חוסם שמירה במחשב, אולי בגלל גלישה פרטית. אפשר לקרוא, אבל לא לשמור הקלטות.', [['הבנתי', true, 'main']]); }
+    await document.fonts.load('40px Stam', 'א'); await document.fonts.load('40px Chumash', 'א');
+    route();
+  } catch (e) {
+    main.replaceChildren(el('p.loading', {}, location.protocol === 'file:' ? 'את האתר צריך לפתוח דרך כתובת אינטרנט, ולא בלחיצה על הקובץ. ההסבר ב-README.' : 'הטעינה נכשלה. כדאי לרענן את הדף. (' + e.message + ')'));
+  }
+})();
