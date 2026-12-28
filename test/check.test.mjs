@@ -94,3 +94,13 @@ test('משחק ההמתנה: תמיד יש תשובה אחת נכונה', () => 
   const by = pool(d.verses.flatMap(v => v.units)); let last;
   for (let i = 0; i < 500; i++) { const r = round(by, last); assert.notEqual(r.want, last); assert.equal(r.opts.length, 4); assert.equal(new Set(r.opts.map(o => o.n)).size, 4); assert.equal(r.opts.filter(o => trope(o).name === r.want).length, 1); last = r.want; }
 });
+test('הגייה ברמת "רק לציין": אף פעם לא טעות, ומה שהיה אדום מצוין בכתום', () => {
+  const w = { lp: 0, c: { s: -25 }, v: { s: -25 }, st: { s: 9 } }, a = K.pronounce(w, null, 'normal'), b = K.pronounce(w, null, 'note');
+  assert.equal(a.ok, false); assert.deepEqual([b.ok, b.sus, b.why], [true, true, a.why]);
+  assert.equal(K.pronounce({ lp: 0, c: { s: 9 }, v: { s: 9 }, st: { s: 9 } }, null, 'note').sus, false);
+});
+test('קריאה ברצף: זיהוי מקרי רחוק אחרי העצירה לא הופך את כל מה שביניהם לדילוג', () => {
+  const w = s => [...s].map(c => (c === '1' ? { t0: 0, t1: 1 } : null)), n = '0'.repeat(12);
+  assert.deepEqual(R.readRange(w('11111111' + n + '11')), [0, 8]); assert.deepEqual(R.readRange(w('1' + n + '11111111')), [13, 21]);
+  assert.deepEqual(R.readRange(w('11111111' + n + '1111111')), [0, 27]); assert.deepEqual(R.readRange(w('111011011')), [0, 9]);
+});

@@ -7,15 +7,15 @@ import { createModel, stored } from './model.js';
 
 const ROOT = new URL('../', import.meta.url).href;
 let model = null, loading = null, net = null;
-const load = () => (loading ||= (async () => {
+const load = ({ threads }) => (loading ||= (async () => {
   const ort = await import(ROOT + 'vendor/ort/ort.wasm.min.mjs');
   ort.env.wasm.wasmPaths = ROOT + 'vendor/ort/';
   const hc = navigator.hardwareConcurrency || 1;
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, hc <= 4 ? hc : Math.ceil(hc / 2)) : 1;
+  ort.env.wasm.numThreads = threads || (self.crossOriginIsolated ? Math.min(8, hc <= 4 ? hc : Math.ceil(hc / 2)) : 1);
   net = tropeNet(await (await fetch(ROOT + 'data/trope.json')).json());
   model = await createModel(ort, await stored(ROOT + 'model/'));
   await model(new Float32Array(3 * RATE)); // הרצה ראשונה איטית, ומודדת את מהירות המכשיר
-  return { threads: ort.env.wasm.numThreads };
+  return { threads: ort.env.wasm.numThreads, speed: model.speed };
 })().catch(e => { loading = null; throw e; }));
 
 /** ניתוח הקלטת מורה עם המודל: גבולות מילים מדויקים, והציון של כל מילה אצלו. */
@@ -25,40 +25,43 @@ async function teacher({ pcm, units, marks, haf }) {
   if (!h || h.heard < 0.5) return null;
   return { marks: h.marks.map(t => Math.min(pcm.length / 16000, t)), desc: describe(h) };
 }
-/** כמה זמן צפוי עד התוצאה, בשניות: מה שעוד לא חושב, לפי המהירות שנמדדה במכשיר הזה. */
-const eta = (left, words) => (left + 2) * (model.speed || 1) + words * 0.012;
-
-// הקול מגיע במנות ומחושב תוך כדי הקריאה, כדי שבסוף יישארו רק השניות האחרונות
-let live = null;
-const begin = ({ rate }) => { live = { rs: resampler(rate), st: model.stream() }; };
-const feed = ({ pcm }) => live?.st.push(live.rs.push(pcm));
-const drop = () => { live = null; };
+// הקול מגיע במנות ומחושב תוך כדי הקריאה, כדי שבסוף יישארו רק השניות האחרונות.
+// הקול נכנס מיד כשהוא מגיע, גם באמצע חישוב: כך במכשיר איטי מה שהצטבר מחושב במנות גדולות ויעילות.
+let live = null, cur = null, pumping = false;
+const status = () => cur && postMessage({ live: { done: cur.done(), speed: model.speed } });
+const now = {
+  begin({ rate }) { cur?.cancel(); live = { rs: resampler(rate), st: model.stream() }; cur = live.st; },
+  feed({ pcm }) {
+    if (!live) return; live.st.push(live.rs.push(pcm));
+    if (!pumping) { pumping = true; const { st } = live; q = q.then(async () => { try { while (await st.step()) status(); } finally { pumping = false; } }).catch(() => {}); }
+  },
+  drop() { cur?.cancel(); live = cur = null; },
+};
 /** מסיים את החישוב. x: הקול כולו, רק אם משהו הלך לאיבוד בדרך ומתחילים מחדש. */
-async function finish(x, words, progress) {
+async function finish(x) {
   const L = live; live = null; let st = L?.st;
-  if (x || !st) { st = model.stream(); progress({ p: 0, eta: eta(x.length / RATE, words) }); for (let a = 0; a < x.length; a += RATE) await st.push(x.subarray(a, a + RATE)); }
-  else { await st.push(L.rs.end()); progress({ p: 0, eta: eta(st.left(), words) }); }
-  return st.end(p => progress({ p: 0.9 * p }));
+  if (x || !st) { st?.cancel(); st = cur = model.stream(); st.push(x); } else st.push(L.rs.end());
+  status(); return st.end(status);
 }
 /**
  * בדיקת קריאה של התלמיד. live: הקול כבר הגיע במנות; אחרת הוא ב-s. t/marks/desc של המורה יכולים לחסור; בלי מודל נבדקת רק המנגינה.
  * מחזיר גם את הקול שנבדק, להשמעה.
  */
-async function check({ s, live: on, t, marks, units, desc, strict, strictP, useModel, haf }, progress) {
+async function check({ s, live: on, t, marks, units, desc, strict, strictP, useModel, haf }) {
   let em = null;
-  if (useModel && model) { em = await finish(on ? null : s, units.length, progress); s = em.x; }
+  if (useModel && model) { em = await finish(on ? null : s); s = em.x; }
   const S = features(s);
   return { ...judge(S, em, { units, t: t && { ft: features(t), marks, desc }, net, haf, strict, strictP }), pcm: em && on ? em.x : null };
 }
 /** קריאה ברצף. verses: [{units, haf, t}]. */
-async function review({ verses, x, strict, strictP }, progress) {
-  const n = verses.reduce((a, v) => a + v.units.length, 0), em = await finish(x, n, progress);
-  return { ...judgeAll(em.x, em, verses, { net, strict, strictP }, (i, m) => progress({ p: 0.9 + 0.1 * i / m })), pcm: em.x };
+async function review({ verses, x, strict, strictP }) {
+  const em = await finish(x);
+  return { ...judgeAll(em.x, em, verses, { net, strict, strictP }), pcm: em.x };
 }
 
-const run = { load, teacher, check, begin, feed, drop, review, guess: m => guessMarks(features(m.pcm), m.weights) };
+const run = { load, teacher, check, review, guess: m => guessMarks(features(m.pcm), m.weights) };
 let q = Promise.resolve();
-onmessage = ({ data: m }) => { q = q.then(async () => {
+onmessage = ({ data: m }) => { if (now[m.type]) return now[m.type](m); q = q.then(async () => {
   setHavara(m.havara);
-  try { const r = await run[m.type](m, o => postMessage({ id: m.id, prog: o })); if (m.id) postMessage({ id: m.id, r }, r?.pcm ? [r.pcm.buffer] : []); } catch (e) { if (m.id) postMessage({ id: m.id, error: String(e?.message || e) }); }
+  try { const r = await run[m.type](m); if (m.id) postMessage({ id: m.id, r }, r?.pcm ? [r.pcm.buffer] : []); } catch (e) { if (m.id) postMessage({ id: m.id, error: String(e?.message || e) }); }
 }); };

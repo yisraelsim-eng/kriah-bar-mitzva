@@ -55,7 +55,11 @@ export function locate(e, T, units) {
 
 /** מה נקרא בכלל: דילוג ארוך בהתחלה או בסוף פירושו שלא קראו את החלק הזה, ולא טעות. */
 export function readRange(words, least = 5) {
-  const a = words.findIndex(Boolean), b = words.findLastIndex(Boolean) + 1; if (a < 0) return null;
+  let a = words.findIndex(Boolean), b = words.findLastIndex(Boolean) + 1; if (a < 0) return null;
+  // כמה מילים בודדות אחרי דילוג ארוך הן כמעט תמיד זיהוי מקרי של רעש בסוף ההקלטה (או בתחילתה)
+  const gap = (from, d) => { let n = 0; while (words[from + n * d] === null) n++; return n; }, far = 2 * least;
+  for (let i = b - 1, n = 0; i > a && n < least; i--) if (words[i]) n++; else { const g = gap(i, -1); if (g >= far) { b = i - g + 1; n = 0; } i -= g - 1; }
+  for (let i = a, n = 0; i < b - 1 && n < least; i++) if (words[i]) n++; else { const g = gap(i, 1); if (g >= far) { a = i + g; n = 0; } i += g - 1; }
   return [a >= least ? a : 0, words.length - b >= least ? b : words.length];
 }
 
@@ -107,7 +111,7 @@ const HOP = RATE / FR;
 export function judgeAll(x, { e, T }, verses, opt, onVerse) {
   const units = verses.flatMap(v => v.units), loc = locate(e, T, units), range = readRange(loc.words);
   const none = why => ({ pron: { ok: why === 'skipped' ? false : null, why, sus: false }, word: { ok: null, err: null, t0: null, t1: null, skipped: false } });
-  const res = units.map((_, i) => none(loc.words[i] ? 'unheard' : !range || i < range[0] || i >= range[1] ? 'unread' : 'skipped'));
+  const res = units.map((_, i) => none(!range || i < range[0] || i >= range[1] ? 'unread' : loc.words[i] ? 'unheard' : 'skipped'));
   let base = 0, voiced = 0;
   verses.forEach((v, q) => {
     const n = v.units.length, a = Math.max(base, range?.[0] ?? 0), b = Math.min(base + n, range?.[1] ?? 0), first = base; base += n;

@@ -14,7 +14,7 @@ const PTS = {
   v: [0.683, 0.696, 0.174, 0, 0, 0.101],
   st: [0.158, 0.014, 0.198, 0.073, 0, 0.655],
 };
-export const LIM = { red: { easy: 3.9, normal: 3, hard: 2.4 }, soft: 2, heard: -3, tune: { easy: 6, normal: 4.9, hard: 4.1 } };
+export const LIM = { red: { easy: 3.9, normal: 3, hard: 2.4 }, soft: 2, heard: -3, tune: { easy: 6, normal: 5.5, hard: 4.1 } };
 /** נקודות החשד של ציון x מסוג k. בלי ציון: אפס. */
 export const points = (k, x) => (x == null ? 0 : PTS[k].reduce((s, w, i) => s + w * (KNOT[i + 1] - Math.min(KNOT[i + 1], Math.max(KNOT[i], x))), 0));
 
@@ -47,13 +47,14 @@ export function hear(units, e, T, ft, net, haf, given) {
 export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), st: r1(w.st?.s), tr: r1(w.tr?.s) }));
 const r1 = x => (x == null ? null : Math.round(Math.max(-30, Math.min(30, x)) * 10) / 10);
 
+/** strict='note': ההגייה אף פעם לא טעות, ורק מה שהיה מסומן באדום ב"רגיל" מצוין בכתום. */
 /** תשובה להגייה של מילה: {ok, why, sus}. ok=false: טעות. sus: חשד בלבד, והמילה נחשבת נכונה. t = describe של אותה מילה אצל המורה, או null. */
 export function pronounce(w, t, strict = 'normal') {
   // מילה שלא נשמעה. אם לפחות חצי מהצלילים שלה נשמעו זו כנראה טעות במילה קצרה, וממשיכים לבדוק
   if (w.lp < LIM.heard && !(w.ph && w.ph.filter(o => o.e > LIM.heard).length * 2 >= w.ph.length)) return { ok: null, why: 'unheard', sus: false };
   // מה שלא נשמע ברור אצל המורה לא נחשב טעות
   const p = ['c', 'v', 'st'].map(k => { const x = w[k]?.s, y = t?.[k]; return y != null && y < 0 && x > y - 2 ? 0 : points(k, x); });
-  const sum = p[0] + p[1] + p[2], red = sum > LIM.red[strict], sus = !red && sum > LIM.soft;
+  const sum = p[0] + p[1] + p[2], note = strict === 'note', red = !note && sum > LIM.red[strict], sus = !red && sum > (note ? LIM.red.normal : LIM.soft);
   return { ok: !red, why: red || sus ? ['letter', 'vowel', 'stress'][p.indexOf(Math.max(...p))] : null, sus };
 }
 /** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. */

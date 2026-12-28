@@ -33,7 +33,7 @@ export async function stored(base) {
 /**
  * מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד.
  * stream(): אותו חישוב בזמן שהקול עוד מגיע, במנות קצרות, ואם המחשב לא מדביק את הקצב במנות ארוכות ויעילות יותר.
- * push(x) מוסיף קול, end() מסיים ומחזיר {x, e, T}. run.speed: כמה שניות חישוב לשנייה של קול במכשיר הזה.
+ * push(x) מוסיף קול ולא מחשב, step() מחשב מנה, end() מסיים ומחזיר {x, e, T}. run.speed: כמה שניות חישוב לשנייה של קול במכשיר הזה.
  */
 export async function createModel(ort, bytes) {
   const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }), K = PH.length;
@@ -52,17 +52,26 @@ export async function createModel(ort, bytes) {
   const join = E => { const e = new Float32Array(E.reduce((n, a) => n + a.length, 0)); let q = 0; for (const a of E) { e.set(a, q); q += a.length; } return { e, T: e.length / K }; };
   const run = async x => { const E = []; for (let a = 0; a < x.length; a += CHUNK) { const e = await part(x, a, x.length, true); if (e) E.push(e); } return join(E); };
   run.stream = () => {
-    let x = new Float32Array(RATE * 60), n = 0, a = 0; const E = [];
+    let x = new Float32Array(RATE * 60), n = 0, a = 0, dead = false; const E = [];
+    const alive = () => { if (dead) throw new Error('הבדיקה בוטלה'); };
     return {
-      async push(y) {
+      push(y) {
         if (n + y.length > x.length) { const z = new Float32Array(Math.max(n + y.length, x.length * 2)); z.set(x.subarray(0, n)); x = z; }
         x.set(y, n); n += y.length;
-        const size = n > a + CHUNK + PAD ? CHUNK : SHORT;
-        if (n > a + size + PAD) { E.push(await part(x, a, n, false, size)); a += size; }
       },
-      /** כמה שניות של קול עוד לא חושבו */
-      left: () => (n - a) / RATE,
-      async end(onPart) { for (const z = n - a; a < n; a += CHUNK) { const e = await part(x, a, n, true); if (e) E.push(e); onPart?.(Math.min(1, 1 - (n - a - CHUNK) / z)); } return { x: x.slice(0, n), ...join(E) }; },
+      /** מחשב מנה אחת, אם כבר הצטבר לה מספיק קול. מחזיר אם חושב משהו. */
+      async step() {
+        const size = n > a + CHUNK + PAD ? CHUNK : SHORT;
+        if (dead || n <= a + size + PAD) return false;
+        E.push(await part(x, a, n, false, size)); a += size; return true;
+      },
+      /** כמה שניות של קול כבר חושבו */
+      done: () => Math.min(a, n) / RATE,
+      cancel() { dead = true; },
+      async end(onPart) {
+        for (; a < n; a += CHUNK) { alive(); const e = await part(x, a, n, true); if (e) E.push(e); onPart?.(); }
+        alive(); return { x: x.slice(0, n), ...join(E) };
+      },
     };
   };
   return run;
