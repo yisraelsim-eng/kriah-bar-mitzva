@@ -6,18 +6,38 @@ import { tropeVec, tropeLogits, tropeIndex } from './trope.js';
 import { judgeTropes } from './adapt.js';
 import { compareMelody } from './dsp.js';
 
-// נקודות חשד לכל מילה, על האות, על התנועה ועל ההטעמה: ככל שהציון של gop.js נמוך יותר יש יותר נקודות, והן מצטברות.
-// PTS[k][i] = נקודות לכל יחידה בין KNOT[i] ל-KNOT[i+1]. המשקלות והספים (red לפי רמת ההקפדה, soft = קו כתום)
-// נבחרו במדידה על קוראים שהמודל לא שמע באימון (ראו reliability.html).
-const KNOT = [-12, -6, -3, -1, 1, 3, 6];
+// נקודות חשד לכל מילה: ככל שציון הצליל ב-gop.js נמוך יותר יש יותר נקודות, והן מצטברות. המשקל תלוי בסוג הבלבול, כי
+// "ס במקום ש" הוא עדות חזקה, ו"ר לא נשמעה" הוא כמעט תמיד רעש. PTS[סוג][i] = נקודות לכל יחידה בין KNOT[i] ל-KNOT[i+1].
+// המשקלות והספים (red לפי רמת ההקפדה, soft = קו כתום) נבחרו במדידה על קוראים שהמודל לא שמע באימון (ראו reliability.html).
+const KNOT = [-14, -9, -6, -4, -2, 0, 2, 5];
 const PTS = {
-  c: [0.331, 0.568, 0, 0.315, 0.184, 0.233],
-  v: [0.683, 0.696, 0.174, 0, 0, 0.101],
-  st: [0.158, 0.014, 0.198, 0.073, 0, 0.655],
+  vdel: [0.15, 0.479, 0.15, 0.047, 0, 0, 0.034],
+  shva: [0.3, 0.3, 0.3, 0, 0, 0, 0],
+  vnear: [0.001, 0.498, 0.695, 0.628, 0.16, 0.075, 0.111],
+  vfar: [0.002, 0.324, 0.463, 0.498, 0.462, 0.394, 0.162],
+  weak: [0.075, 0.075, 0.253, 0.216, 0, 0.014, 0.169],
+  cdel: [0.3, 0.347, 0.379, 0.25, 0.069, 0.069, 0.262],
+  sin: [0.036, 0.157, 0.326, 0.446, 0.524, 0.438, 0.517],
+  dag: [0.001, 0.217, 0.417, 0.451, 0.459, 0.234, 0.258],
+  hy: [0.075, 0.075, 0.075, 0, 0, 0, 0.002],
+  son: [0.048, 0.613, 0.522, 0, 0, 0, 0.15],
+  near: [0.011, 0.027, 0.316, 0.087, 0.297, 0.176, 0.069],
+  far: [0.291, 0.714, 0.491, 0.233, 0.378, 0.261, 0.117],
+  st: [0.075, 0.115, 0.087, 0, 0.171, 0, 0.703],
 };
-export const LIM = { red: { easy: 3.9, normal: 3, hard: 2.4 }, soft: 2, heard: -3, tune: { easy: 6, normal: 5.5, hard: 4.1 } };
+export const LIM = { red: { easy: 3.69, normal: 3.23, hard: 2.75 }, soft: 2.26, heard: -3, tune: { easy: 11, normal: 9, hard: 7.7 } };
+const pairs = s => new Set(s.split(' ').flatMap(p => [p, p[1] + p[0]]));
+const DAG = pairs('bv kx pf'), SON = pairs('nm ln rl lm rn rm'), VNEAR = pairs('ou ae ei ao'),
+  NEAR = pairs('bm dn td kg zs fv pb tp tk pk cs cz tc dz dv vm vn vl gd bd rv dl gn Sc xr xk');
+/** סוג הבלבול של צליל אחד מ-gop.js: מה כתוב מול מה שנשמע. */
+export function confusion(o) {
+  const del = o.del != null && o.del < o.s, p = o.p.toLowerCase(), q = o.kind === 'v' ? p + o.got : o.p + o.got;
+  if (o.kind === 'v') return del ? 'vdel' : o.p === '@' ? 'shva' : VNEAR.has(q) ? 'vnear' : 'vfar';
+  if (del) return 'rhyvnl'.includes(o.p) ? 'weak' : 'cdel';
+  return q === 'sS' || q === 'Ss' ? 'sin' : DAG.has(q) ? 'dag' : /[hy]/.test(q) ? 'hy' : SON.has(q) ? 'son' : NEAR.has(q) ? 'near' : 'far';
+}
 /** נקודות החשד של ציון x מסוג k. בלי ציון: אפס. */
-export const points = (k, x) => (x == null ? 0 : PTS[k].reduce((s, w, i) => s + w * (KNOT[i + 1] - Math.min(KNOT[i + 1], Math.max(KNOT[i], x))), 0));
+export const points = (k, x) => (x == null || !PTS[k] ? 0 : PTS[k].reduce((s, w, i) => s + w * (KNOT[i + 1] - Math.min(KNOT[i + 1], Math.max(KNOT[i], x))), 0));
 
 const un = ({ s, d }) => { const b = atob(d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return Float32Array.from(new Int16Array(u.buffer), v => v * s); };
 /** data/trope.json -> מערכים */
@@ -55,13 +75,22 @@ const r1 = x => (x == null ? null : Math.round(Math.max(-30, Math.min(30, x)) * 
 export function pronounce(w, t, strict = 'normal') {
   // מילה שלא נשמעה. אם לפחות חצי מהצלילים שלה נשמעו זו כנראה טעות במילה קצרה, וממשיכים לבדוק
   if (w.lp < LIM.heard && !(w.ph && w.ph.filter(o => o.e > LIM.heard).length * 2 >= w.ph.length)) return { ok: null, why: 'unheard', sus: false };
-  // מה שלא נשמע ברור אצל המורה לא נחשב טעות
-  const p = ['c', 'v', 'st'].map(k => { const x = w[k]?.s, y = t?.[k]; return y != null && y < 0 && x > y - 2 ? 0 : points(k, x); });
-  const sum = p[0] + p[1] + p[2], note = strict === 'note', red = !note && sum > LIM.red[strict], sus = !red && sum > (note ? LIM.red.normal : LIM.soft);
-  return { ok: !red, why: red || sus ? ['letter', 'vowel', 'stress'][p.indexOf(Math.max(...p))] : null, sus };
+  // לכל סוג בלבול: הצליל הכי חשוד. מה שלא נשמע ברור גם אצל המורה לא נחשב
+  const worst = {}, put = (cls, kind, x, o) => { const y = t?.[kind]; if (y != null && y < 0 && x > y - 2) return; if (!worst[cls] || x < worst[cls].x) worst[cls] = { x, kind, o, cls }; };
+  for (const o of w.ph || []) put(confusion(o), o.kind, Math.min(o.s, o.del ?? 99), o);
+  if (w.st) put('st', 'st', w.st.s);
+  const p = Object.values(worst).map(q => ({ ...q, n: points(q.cls, q.x) })), top = p.reduce((a, q) => (!a || q.n > a.n ? q : a), null);
+  const sum = p.reduce((a, q) => a + q.n, 0), note = strict === 'note', red = !note && sum > LIM.red[strict], sus = !red && sum > (note ? LIM.red.normal : LIM.soft);
+  const r = { ok: !red, why: red || sus ? { c: 'letter', v: 'vowel', st: 'stress' }[top.kind] : null, sus };
+  // להסבר מוצג הצליל שהכריע, גם אם צליל אחר קיבל ציון נמוך יותר
+  if (top?.o && (red || sus)) { const { o, x } = top; r[top.kind] = { s: x, j: o.j, on: o.on ?? o.j, p: o.p, got: (o.del ?? 99) < o.s ? '' : o.got }; }
+  return r;
 }
-/** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. */
-export const tuneScore = (err, tr, t) => { const x = tr ? Math.min(3, tr.s - Math.min(0, t?.tn ?? 0)) : null; return err == null ? (x == null ? null : 2.7 - 0.7 * x) : x == null ? err * 1.36 + 1.5 : err * 1.36 - 0.7 * x; };
+/** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. המשקלות נבחרו כך שאותו סף יתאים גם כשאין מורה. */
+export const tuneScore = (err, tr, t) => {
+  const x = tr ? Math.max(-40, Math.min(3, tr.s - Math.min(0, t?.tn ?? 0))) : null;
+  return err == null ? (x == null ? null : 2.4 - 0.4 * x) : x == null ? err * 3.1 : err * 1.36 - 0.4 * x;
+};
 
 /**
  * בדיקת קטע אחד. S: features של התלמיד; em: {e, T} מהמודל או null; t: של המורה, או null: {ft, marks, desc}, או {mel, desc} כשהמנגינה כבר הושוותה.

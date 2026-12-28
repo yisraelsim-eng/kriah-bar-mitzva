@@ -670,7 +670,7 @@ function detail(i, hasT) {
     if (r.fixed != null) lines.push(r.fixed ? 'סומן ידנית כנכון.' : 'סומן ידנית כטעות.');
     else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה, או שנקראה מילה אחרת במקומה.');
     else {
-      const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s < -1 && w.trope.best;
+      const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s < -5 && w.trope.best;
       if (r.sus) lines.push(r.m === false ? 'בהגייה, רק לתשומת לב:' : 'רק לתשומת לב, לא נחשב טעות.');
       else if (r.p === true) lines.push(c ? 'האותיות והתנועות נשמעו נכון.' : 'ההגייה זוהתה.');
       if (c && r.why === 'letter') lines.push(`אותיות: ${CONS_NAME[c.c.p]} ` + (c.c.got ? `נשמע כמו ${CONS_NAME[c.c.got]}.` : 'לא נשמעה.'));
@@ -679,7 +679,8 @@ function detail(i, hasT) {
       if (!c && (r.p === false || r.sus)) lines.push(R.pron[i].heard ? `הגייה: נשמע "${R.pron[i].heard}".` : 'הגייה: המילה לא זוהתה.');
       if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי הבדיקה לא מזהה את המילה הזאת גם אצל המורה.');
       if (r.m === true) lines.push('המנגינה קרובה למורה.');
-      if (r.m === false && w) lines.push(`מנגינה: רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים בממוצע.` + (named ? ` היא דומה יותר ל${named} מאשר ל${H.trope(u).name}.` : ''));
+      // לא תמיד הניגון רחוק: לפעמים הוא קרוב לשל המורה אבל בצורה של טעם אחר
+      if (r.m === false && w) { const far = w.err != null && w.err > 2.5; lines.push(named ? `טעם: נשמע יותר כמו ${named} מאשר ${H.trope(u).name}` + (far ? `, והמנגינה רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים.` : '.') : w.err != null ? `מנגינה: רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים בממוצע.` : 'מנגינה: לא נשמעת כמו הטעם הכתוב.'); }
       if (r.why === 'unread') lines.push('לכאן הקריאה לא הגיעה.');
       if (r.why === 'unheard') lines.push('הגייה: המילה לא נשמעה ברור ולא נבדקה.');
       if (r.p === null && r.m === null && !lines.length) lines.push('המילה לא נבדקה.');
