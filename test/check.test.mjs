@@ -12,6 +12,7 @@ import { pool, round } from '../js/game.js';
 import { phones, PH } from '../js/phones.js';
 import { trope } from '../js/hebrew.js';
 import { createModel } from '../js/model.js';
+import { tropeLogits } from '../js/trope.js';
 const J = f => JSON.parse(fs.readFileSync(new URL('../data/' + f, import.meta.url)));
 const d = J('reeh.json'), vo = J('reeh.voice.json'), V = ref => d.verses.find(v => v.ref === ref), root = new URL('../', import.meta.url);
 
@@ -47,14 +48,18 @@ test('בדיקה: קריאה נכונה עוברת, וכל סוג של טעות 
 test('הקלטות זמניות: כל פסוק קיים, והסימונים תקינים', () => {
   for (const v of d.verses) {
     const r = vo.verses[v.ref]; assert(r, v.ref); assert(fs.existsSync(new URL('data/voice/reeh/' + r.f, root)));
-    assert.equal(r.marks.length, v.units.length + 1); assert.equal(r.desc.length, v.units.length); assert('tn' in r.desc[0] && 'c' in r.desc[0]);
+    assert.equal(r.marks.length, v.units.length + 1); assert.equal(r.desc.length, v.units.length); assert('tw' in r.desc[0] && 'c' in r.desc[0]);
     r.marks.forEach((m, i) => assert(m >= (i ? r.marks[i - 1] : 0) && m <= r.dur + 0.05, v.ref));
   }
   assert(vo.license && vo.source); for (const ref in vo.notes) assert(V(ref), ref);
 });
 test('טעמים: אצל הקורא של ההקלטות רוב המילים מזוהות לפי הטעם הכתוב', () => {
-  const x = Object.values(vo.verses).flatMap(v => v.desc).filter(q => q.tn !== null); assert(x.length > 1500 && x.filter(q => q.tn > -8).length / x.length > 0.9);
-  const net = K.tropeNet(J('trope.json')); assert(net.cls.length > 15 && net.nets[0].w1.length === net.mu.length * net.nets[0].b1.length);
+  const x = Object.values(vo.verses).flatMap(v => v.desc).filter(q => q.tw !== null); assert(x.length > 1500 && x.filter(q => q.tw > -8).length / x.length > 0.9);
+  for (const f of ['trope-full.json', 'trope-fast.json']) {
+    const net = K.tropeNet(J(f)), F = Float32Array.from({ length: 256 * 100 }, (_, i) => Math.sin(i * i)), z = tropeLogits(net, net.mu, { f: F, P: 256, a: 20, b: 60, haf: false });
+    assert.equal(net.cls.length, 22); assert.equal(z.length, AD.size(net)); assert(z.every(Number.isFinite));
+    for (const { at, u, fit } of net.parts) assert.equal(at + u + 22, at + fit.m[0].length);
+  }
 });
 test('המודל שלם ומתחת למגבלת GitHub', () => {
   for (const dir of ['model/', 'model-fast/']) {
@@ -116,7 +121,7 @@ test('הופכי של מטריצה', () => {
 });
 test('טעמים: קורא ששר טעם אחרת מהרגיל אבל בעקביות אינו טועה, ומי שהחליף טעם כן', () => {
   // שלושה טעמים; אצל הקורא הזה הראשון נשמע רחוק מהממוצע הכללי
-  const I = q => [q, 0, 0, 0, q, 0, 0, 0, q], net = { cls: ['א', 'ב', 'ג'], fit: { m: [[0, 0, 0], [6, 0, 0], [0, 6, 0]], Pb: I(0.2), Pw: I(4), w: 0 } };
+  const I = q => [q, 0, 0, 0, q, 0, 0, 0, q], net = { cls: ['א', 'ב', 'ג'], parts: [{ at: 0, u: 0, w: 1, fit: { m: [[0, 0, 0], [6, 0, 0], [0, 6, 0]], Pb: I(0.2), Pw: I(4), w: 0 } }] };
   const own = [[3, 0, 3], [3.2, 0, 3], [2.9, 0.1, 3], [3, 0, 2.8]].map(z => ({ z, c: 0 })), b = [[6, 0, 0], [6.1, 0, 0]].map(z => ({ z, c: 1 }));
   assert(AD.judgeTropes(net, [...own, ...b]).every(r => r.s > 0));
   const bad = AD.judgeTropes(net, [...own, ...b, { z: [6, 0.1, 0], c: 0 }]).at(-1); assert(bad.s < -3); assert.equal(bad.best, 'ב');

@@ -8,13 +8,14 @@ import { createModel, stored } from './model.js';
 
 const ROOT = new URL('../', import.meta.url).href;
 const DIR = { full: ['model/', 'model-fast/'], fast: ['model-fast/'] };
+const NET = { full: 'data/trope-full.json', fast: 'data/trope-fast.json' };
 let model = null, loading = null, net = null;
 const load = ({ threads, kind }) => (loading ||= (async () => {
   const ort = await import(ROOT + 'vendor/ort/ort.wasm.min.mjs');
   ort.env.wasm.wasmPaths = ROOT + 'vendor/ort/';
   const hc = navigator.hardwareConcurrency || 1;
   ort.env.wasm.numThreads = threads || (self.crossOriginIsolated ? Math.min(8, hc <= 4 ? hc : Math.ceil(hc / 2)) : 1);
-  setModel(kind); net = tropeNet(await (await fetch(ROOT + 'data/trope.json')).json());
+  setModel(kind); net = tropeNet(await (await fetch(ROOT + NET[kind])).json());
   model = await createModel(ort, DIR[kind].map(d => () => stored(ROOT + d)));
   await model(new Float32Array(3 * RATE)); // הרצה ראשונה איטית, ומודדת את מהירות המכשיר
   return { threads: ort.env.wasm.numThreads, speed: model.speed };

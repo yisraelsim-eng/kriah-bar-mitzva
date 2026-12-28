@@ -13,7 +13,7 @@ import { createModel } from '../js/model.js';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), [id, dir] = process.argv.slice(2);
 const opt = n => { const i = process.argv.indexOf('--' + n); return i < 0 ? null : process.argv[i + 1]; };
 if (!dir) { console.error('שימוש: npm run voice -- reeh /path/to/audio --prefix Reeh-'); process.exit(1); }
-const J = f => JSON.parse(fs.readFileSync(path.join(ROOT, f))), prefix = opt('prefix') ?? '', D = J(`data/${id}.json`), net = tropeNet(J('data/trope.json')), r = (x, d = 100) => Math.round(x * d) / d;
+const J = f => JSON.parse(fs.readFileSync(path.join(ROOT, f))), prefix = opt('prefix') ?? '', D = J(`data/${id}.json`), net = tropeNet(J('data/trope-full.json')), r = (x, d = 100) => Math.round(x * d) / d;
 const pcm = f => { const b = execFileSync('ffmpeg', ['-v', 'error', '-i', f, '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'], { maxBuffer: 2e9 }); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
 const ort = await import('../vendor/ort/ort.wasm.min.mjs'); ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href; ort.env.wasm.wasmBinary = fs.readFileSync(path.join(ROOT, 'vendor/ort/ort-wasm-simd-threaded.wasm'));
 const model = await createModel(ort, ['model', 'model-fast'].map(d => () => new Uint8Array(Buffer.concat(J(d + '/index.json').parts.map(p => fs.readFileSync(path.join(ROOT, d, p.name)))))));

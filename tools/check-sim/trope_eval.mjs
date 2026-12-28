@@ -1,0 +1,11 @@
+// tj5.mjs full|fast : הטעמים דרך הקוד של האתר. my נמדד עם הרשתות שלא ראו אותו
+import fs from 'fs';import {judgeTropes} from '/home/user/kriah-bar-mitzva/js/adapt.js';import {tropeNet} from '/home/user/kriah-bar-mitzva/js/check.js';
+const kd=process.argv[2],J=f=>JSON.parse(fs.readFileSync(f)),nets={s:tropeNet(J(`/home/user/kriah-bar-mitzva/data/trope-${kd}.json`)),h:tropeNet(J(`../v8/ho-${kd}.json`))},w=n=>n.replace(/^[nc]\d_/,'').slice(0,2),q=(a,f)=>[...a].sort((x,y)=>x-y)[Math.floor(a.length*f)],mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const RD=t=>['h_','g_'].flatMap(d=>J(`../v3/${d}${kd==='full'?'F':'c5'}/x${t}.json`)).filter(r=>r.z),PW=+(process.env.PW||0);
+for(const mode of ['heldout','shipped']){const R=mode==='heldout'?RD('h'):RD('s'),net=nets[mode==='heldout'?'h':'s'];let sd=7;const rnd=()=>(sd=(sd*16807)%2147483647)/2147483647,SW=[];
+ const scale=r=>Math.min(3,Math.max(.4,r.w1-r.w0))**PW;
+ for(const g of Map.groupBy(R,r=>r.n).values()){judgeTropes(net,g.map(r=>({z:r.z,c:r.c0}))).forEach((o,i)=>{g[i].s=o?o.s/scale(g[i]):null});
+  // החלפה: מילה אמיתית אחת מכל עשר נבדקת מול טעם אחר שמופיע בקובץ, והשאר נשארות כמו שהן
+  const c=g.map((r,i)=>i).filter(i=>g[i].k===null&&g[i].c0>=0);for(let rep=0;rep<10;rep++){const I=c.filter((_,j)=>j%10===rep),W=g.map(r=>({z:r.z,c:r.c0})),ch=[];for(const i of I){let d,t=0;do d=g[c[Math.floor(rnd()*c.length)]].c0;while(d===g[i].c0&&t++<20);if(d!==g[i].c0){W[i].c=d;ch.push(i)}}const o=judgeTropes(net,W);for(const i of ch)SW.push([w(g[i].n),o[i].s/scale(g[i])])}}
+ const D=['my','wi','ar'].map(k=>[R.filter(r=>w(r.n)===k&&r.k===null&&r.s!=null).map(r=>r.s),R.filter(r=>w(r.n)===k&&r.k==='trope'&&r.s!=null).map(r=>r.s),SW.filter(x=>x[0]===k).map(x=>x[1])]);console.log(kd,mode,D.map(d=>d.map(x=>x.length).join('/')).join(' '));
+ for(const f of [.02,.03,.04,.05,.08]){const o=D.map((d,i)=>{const t=mean(D.filter((_,j)=>j!==i).map(e=>q(e[0],f)));return d.map(a=>a.filter(x=>x<t).length/a.length*100)});console.log('  @',f,'thr',mean(D.map(e=>q(e[0],f))).toFixed(1),'LORO false',mean(o.map(x=>x[0])).toFixed(1),'planted',mean(o.map(x=>x[1])).toFixed(0),'real-swap',mean(o.map(x=>x[2])).toFixed(0),'('+o.map(x=>x[2].toFixed(0)).join('/')+')  false('+o.map(x=>x[0].toFixed(1)).join('/')+')')}}

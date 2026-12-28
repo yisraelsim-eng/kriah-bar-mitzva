@@ -29,30 +29,56 @@ export function tropeVec(p, db, a, b, s0, s1, f, ns, haf) {
   const L = x => 3 * Math.log(1 + Math.max(0, x));
   return [...aw, ...pre, ...on, ...af, ...pv, ...nx, hp * 3, ho * 3, ha * 3, hv * 3, hn * 3, L(b - a), L(s1 - s0), L(b - s1), L(s0 - a), 1.5 * Math.log(1 + gap), ns, f * 3, pct(own, 0.95) - pct(own, 0.05), haf ? 3 : 0];
 }
-/** net: {cls, mu, sd, nets: [{w1,b1,w2,b2}]}. מחזיר log-prob לכל טעם, אחרי ניכוי חלק מהשכיחות: ממוצע של כמה רשתות. */
-export function tropeLogits(net, v, own) {
+/** רשת הגובה. מחזיר log-prob לכל טעם, אחרי ניכוי חלק מהשכיחות: ממוצע של כמה רשתות. */
+function pitchLogits(net, v) {
   const D = v.length, C = net.cls.length, out = new Array(C).fill(0);
   const x = v.map((q, i) => (Math.max(-60, Math.min(60, q)) - net.mu[i]) / net.sd[i]);
   for (const { w1, b1, w2, b2 } of net.nets) {
-    const H = b1.length, h = new Float64Array(H), z = new Float64Array(C);
-    for (let j = 0; j < H; j++) { let s = b1[j]; for (let i = 0; i < D; i++) s += w1[j * D + i] * x[i]; h[j] = Math.max(0, s); }
-    let m = -Infinity, q = 0; for (let c = 0; c < C; c++) { let s = b2[c]; for (let j = 0; j < H; j++) s += w2[c * H + j] * h[j]; z[c] = s; m = Math.max(m, s); }
-    for (let c = 0; c < C; c++) q += Math.exp(z[c] - m); for (let c = 0; c < C; c++) out[c] += (z[c] - m - Math.log(q)) / net.nets.length;
+    const h = dense(w1, b1, x).map(q => Math.max(0, q)); logSoft(dense(w2, b2, h)).forEach((q, c) => { out[c] += q / net.nets.length; });
   }
-  if (net.head && own) headLogits(net.head, own, C).forEach((x, c) => { out[c] += net.head.w * x; });
   return out;
 }
-/**
- * אותה שאלה, לפי מה שמודל הדיבור עצמו שמע. f: P ערכים לכל מסגרת, a, b: גבולות המילה במסגרות.
- * קוראים אותם ב-12 נקודות לאורך המילה וב-3 נקודות לפניה ואחריה.
- */
-function headLogits({ P, a: A, ab, b: B, bb }, { f, a, b, haf }, C) {
-  const T = f.length / P, x = [], H = ab.length, h = new Float64Array(H), z = new Float64Array(C), G = [-30, -18, -7], at = [...G.map(g => a + g), ...Array.from({ length: 12 }, (_, i) => a + (b - a) * (i + 0.5) / 12), ...G.map(g => b - g).reverse()];
-  for (const t of at) { const u = Math.max(0, Math.min(T - 1, t - 0.6)), i = Math.min(T - 2, Math.floor(u)), r = u - i; for (let p = 0; p < P; p++) x.push(f[i * P + p] * (1 - r) + f[(i + 1) * P + p] * r); }
-  x.push(Math.log((b - a) / 50), haf ? 1 : 0); const D = x.length;
-  for (let j = 0; j < H; j++) { let s = ab[j]; for (let i = 0; i < D; i++) s += A[j * D + i] * x[i]; h[j] = Math.max(0, s); }
-  let m = -Infinity, q = 0; for (let c = 0; c < C; c++) { let s = bb[c]; for (let j = 0; j < H; j++) s += B[c * H + j] * h[j]; z[c] = s; m = Math.max(m, s); }
-  for (let c = 0; c < C; c++) q += Math.exp(z[c] - m);
-  return z.map(v => v - m - Math.log(q));
+// ארבע צבירות במקביל: פי כמה מהר יותר מאחת, וזה כמעט כל זמן החישוב
+const dense = (w, b, x) => {
+  const D = x.length, E = D & ~3, o = new Float64Array(b.length);
+  for (let j = 0, r = 0; j < o.length; j++, r += D) {
+    let p = 0, q = 0, s = 0, t = 0, i = 0;
+    for (; i < E; i += 4) { p += w[r + i] * x[i]; q += w[r + i + 1] * x[i + 1]; s += w[r + i + 2] * x[i + 2]; t += w[r + i + 3] * x[i + 3]; }
+    for (; i < D; i++) p += w[r + i] * x[i];
+    o[j] = b[j] + p + q + s + t;
+  }
+  return o;
+};
+const logSoft = z => { const m = Math.max(...z); let q = 0; for (const x of z) q += Math.exp(x - m); q = m + Math.log(q); return z.map(x => x - q); };
+const norm = (w, b, x) => { const n = x.length; let m = 0, v = 0; for (const q of x) m += q; m /= n; for (const q of x) v += (q - m) ** 2; v = Math.sqrt(v / n + 1e-5); return x.map((q, i) => (q - m) / v * w[i] + b[i]); };
+/** שכבת קשב: כל נקודה במילה מסתכלת על כל השאר. X: רשימת וקטורים. */
+function attend(l, X) {
+  const D = X[0].length, H = 4, d = D / H, Q = X.map(x => dense(l.qw, l.qb, norm(l.n1w, l.n1b, x)));
+  const Y = X.map((x, t) => {
+    const o = new Float64Array(D);
+    for (let h = 0; h < H; h++) {
+      const a = Q.map(k => { let s = 0; for (let i = h * d; i < (h + 1) * d; i++) s += Q[t][i] * k[D + i]; return s / Math.sqrt(d); }), m = Math.max(...a), e = a.map(v => Math.exp(v - m)), z = e.reduce((p, q) => p + q, 0);
+      Q.forEach((k, r) => { const g = e[r] / z; for (let i = h * d; i < (h + 1) * d; i++) o[i] += g * k[2 * D + i]; });
+    }
+    return dense(l.ow, l.ob, o).map((v, i) => v + x[i]);
+  });
+  return Y.map(x => dense(l.pw, l.pb, dense(l.iw, l.ib, norm(l.n2w, l.n2b, x)).map(q => Math.max(0, q))).map((v, i) => v + x[i]));
 }
+/**
+ * מה ששכבות מודל הדיבור שמעו. own: {f, P, a, b, haf}: P ערכים לכל מסגרת, a, b: גבולות המילה במסגרות.
+ * קוראים אותם ב-12 נקודות לאורך המילה וב-3 נקודות לפניה ואחריה. מחזיר תיאור של הניגון, ואחריו log-prob לכל טעם.
+ */
+function layerVec(n, { f, P, a, b, haf }) {
+  const T = f.length / P, G = [-30, -18, -7], at = [...G.map(g => a + g), ...Array.from({ length: 12 }, (_, i) => a + (b - a) * (i + 0.5) / 12), ...G.map(g => b - g).reverse()], D = n.hb.length;
+  const X = at.map((t, k) => {
+    const u = Math.max(0, Math.min(T - 1, t - 0.6)), i = Math.min(T - 2, Math.floor(u)), r = u - i, x = new Float64Array(128); for (let p = 0; p < 128; p++) x[p] = f[i * P + n.off + p] * (1 - r) + f[(i + 1) * P + n.off + p] * r;
+    return dense(n.pw, n.pb, x).map((v, j) => v + n.pe[k * D + j]);
+  });
+  X.push(Float64Array.from(n.hb, (v, j) => v + (haf ? n.hw[j] : 0)));
+  const Y = n.lay.reduce((x, l) => attend(l, x), X), v = new Float64Array(2 * D);
+  for (let j = 0; j < D; j++) { for (let k = 0; k < 18; k++) v[j] += Y[k][j] / 18; v[D + j] = Y[18][j]; }
+  return [...dense(n.ew, n.eb, v), ...logSoft(dense(n.uw, n.ub, v))];
+}
+/** תיאור הניגון של מילה: רשת הגובה, ואחריה הרשתות שמעל מודל הדיבור (own), אם יש. החלקים מתוארים ב-net.parts. */
+export const tropeLogits = (net, v, own) => [...pitchLogits(net, v), ...(net.layers && own ? net.layers.flatMap(n => layerVec(n, own)) : [])];
 export const tropeIndex = (net, u) => net.cls.indexOf(trope(u).name);

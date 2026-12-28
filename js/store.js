@@ -44,7 +44,7 @@ export async function exportFile(parsha) {
   return new Blob(parts, { type: 'application/json' });
 }
 /** תיאור המילים מהגרסה הנוכחית של המודל. ישן או פגום מחושב מחדש. */
-export const okDesc = d => Array.isArray(d) && d.every(w => w && typeof w === 'object' && ['c', 'v', 'st', 'tn'].every(k => w[k] === null || Number.isFinite(w[k])));
+export const okDesc = d => Array.isArray(d) && d.every(w => w && typeof w === 'object' && ['c', 'v', 'st', 'tw'].every(k => w[k] === null || Number.isFinite(w[k])));
 export async function readImport(file) {
   let j;
   try { j = JSON.parse(await file.text()); } catch { throw new Error('הקובץ אינו קובץ הקלטות תקין, או שלא ירד עד הסוף.'); }

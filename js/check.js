@@ -12,35 +12,35 @@ import { compareMelody } from './dsp.js';
 const KNOT = [-14, -9, -6, -4, -2, 0, 2, 5];
 // לכל אחד משני המודלים (full: מדויק, fast: מהיר) משקלים וספים משלו.
 const TUNING = {
-  full: { red: { easy: 3.8, normal: 3.36, hard: 2.68 }, soft: 2.3, pts: {
-    vdel: [0.15, 0.373, 0.174, 0.043, 0.02, 0, 0.124],
+  full: { red: { easy: 3.78, normal: 3.13, hard: 2.48 }, soft: 2.19, pts: {
+    vdel: [0.37, 0.232, 0.15, 0.303, 0, 0, 0.12],
     shva: [0.3, 0.3, 0.3, 0, 0, 0, 0],
-    vnear: [0.002, 0.421, 0.817, 0.693, 0.218, 0.174, 0.091],
-    vfar: [0.016, 0.333, 0.441, 0.417, 0.455, 0.372, 0.26],
-    weak: [0.075, 0.168, 0.247, 0.057, 0, 0.114, 0.108],
-    cdel: [0.3, 0.355, 0.37, 0.234, 0.042, 0, 0.29],
-    sin: [0.051, 0.209, 0.362, 0.489, 0.572, 0.374, 0.463],
-    dag: [0.003, 0.212, 0.365, 0.633, 0.392, 0.367, 0.202],
-    hy: [0.075, 0.075, 0.075, 0, 0, 0, 0],
-    son: [0.039, 0.461, 0.574, 0.329, 0, 0, 0.108],
-    near: [0.001, 0.009, 0.128, 0.284, 0.183, 0.28, 0.051],
-    far: [0.235, 0.6, 0.62, 0.578, 0.341, 0.229, 0.052],
-    st: [0.038, 0, 0.241, 0.184, 0.277, 0.03, 0.625],
+    vnear: [0.068, 0.811, 0.755, 0.422, 0.258, 0.008, 0.084],
+    vfar: [0.102, 0.415, 0.346, 0.501, 0.474, 0.218, 0.329],
+    weak: [0.075, 0.128, 0.075, 0.117, 0, 0.01, 0.166],
+    cdel: [0.3, 0.3, 0.3, 0.152, 0, 0.045, 0.32],
+    sin: [0.116, 0.377, 0.342, 0.452, 0.45, 0.309, 0.472],
+    dag: [0.053, 0.396, 0.495, 0.38, 0.371, 0.158, 0.347],
+    hy: [0.075, 0.075, 0.075, 0.013, 0, 0, 0.026],
+    son: [0.289, 0.466, 0.417, 0.185, 0, 0, 0.149],
+    near: [0.055, 0.228, 0.166, 0.157, 0.357, 0.34, 0.006],
+    far: [0.378, 0.675, 0.547, 0.368, 0.326, 0.336, 0.003],
+    st: [0.022, 0.18, 0.195, 0.191, 0.093, 0.188, 0.555],
   } },
-  fast: { red: { easy: 3.99, normal: 3.54, hard: 2.77 }, soft: 2.45, pts: {
-    vdel: [0.179, 0.371, 0.291, 0.109, 0.016, 0.158, 0.045],
+  fast: { red: { easy: 3.77, normal: 3.14, hard: 2.59 }, soft: 2.22, pts: {
+    vdel: [0.297, 0.474, 0.433, 0.165, 0, 0, 0.057],
     shva: [0.3, 0.3, 0.3, 0, 0, 0, 0],
-    vnear: [0.081, 0.583, 0.72, 0.268, 0.198, 0, 0.133],
-    vfar: [0.092, 0.393, 0.626, 0.474, 0.23, 0.27, 0],
-    weak: [0.075, 0.075, 0.075, 0, 0, 0, 0.009],
-    cdel: [0.3, 0.3, 0.3, 0.274, 0.129, 0.095, 0],
-    sin: [0.113, 0.391, 0.389, 0.433, 0.281, 0.222, 0.248],
-    dag: [0.069, 0.347, 0.247, 0.557, 0.314, 0.19, 0.097],
-    hy: [0.075, 0.075, 0.075, 0.198, 0.008, 0, 0],
-    son: [0.076, 0.22, 0, 0, 0.197, 0, 0],
-    near: [0.146, 0.228, 0, 0.029, 0.278, 0, 0.004],
-    far: [0.269, 0.627, 0.457, 0.36, 0.194, 0.093, 0.014],
-    st: [0.157, 0.002, 0.192, 0.223, 0.025, 0.183, 0.461],
+    vnear: [0.421, 0.598, 0.451, 0.431, 0.095, 0, 0.057],
+    vfar: [0.263, 0.529, 0.375, 0.328, 0.18, 0.189, 0.09],
+    weak: [0.075, 0.075, 0.075, 0.096, 0.049, 0.075, 0.004],
+    cdel: [0.3, 0.3, 0.3, 0.225, 0.345, 0.122, 0],
+    sin: [0.22, 0.479, 0.338, 0.251, 0.226, 0.229, 0.434],
+    dag: [0.198, 0.408, 0.509, 0.403, 0.106, 0, 0.303],
+    hy: [0.075, 0.245, 0.153, 0.047, 0, 0, 0],
+    son: [0.324, 0.4, 0.089, 0.005, 0, 0.026, 0.075],
+    near: [0.301, 0.006, 0, 0.256, 0, 0.246, 0],
+    far: [0.533, 0.367, 0.357, 0.288, 0.111, 0.192, 0.042],
+    st: [0.034, 0, 0.341, 0.305, 0, 0, 0.492],
   } },
 };
 let PTS = TUNING.full.pts;
@@ -61,8 +61,8 @@ export function confusion(o) {
 export const points = (k, x) => (x == null || !PTS[k] ? 0 : PTS[k].reduce((s, w, i) => s + w * (KNOT[i + 1] - Math.min(KNOT[i + 1], Math.max(KNOT[i], x))), 0));
 
 const un = ({ s, d }) => { const b = atob(d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return Float32Array.from(new Int16Array(u.buffer), v => v * s); };
-/** data/trope.json -> מערכים */
-export const tropeNet = j => ({ ...j, nets: j.nets.map(n => ({ w1: un(n.w1), b1: un(n.b1), w2: un(n.w2), b2: un(n.b2) })), head: j.head && { ...j.head, a: un(j.head.a), ab: un(j.head.ab), b: un(j.head.b), bb: un(j.head.bb) } });
+/** קובץ רשת הטעמים -> מערכים. כל {s, d} הוא מערך דחוס. */
+export const tropeNet = j => (Array.isArray(j) ? (typeof j[0] === 'object' ? j.map(tropeNet) : j) : j && typeof j === 'object' ? (typeof j.d === 'string' ? un(j) : Object.fromEntries(Object.entries(j).map(([k, v]) => [k, tropeNet(v)]))) : j);
 const VOWEL = { a: '\u05b7', e: '\u05b6', i: '\u05b4', o: '\u05b9', u: '\u05bb', '@': '\u05b0' };
 /** "רֶ": האות j עם התנועה v. */
 export const showSyl = (u, j, v) => readingOf(u).letters[j] + (VOWEL[v.toLowerCase()] || '');
@@ -82,13 +82,13 @@ export function hear(units, { e, T, f }, ft, net, haf, given) {
   const words = r.words.map((w, i) => {
     const a = marks[i] * 50, b = marks[i + 1] * 50, s = stressSpan(w.ph, b);
     const v = s && net && tropeVec(ft.pitch, ft.db, a, b, s.s0, s.s1, s.f, s.ns, haf);
-    return { ...w, z: v ? tropeLogits(net, v, f && { f, a, b: Math.max(a + 2.5, b), haf }) : null, ti: net ? tropeIndex(net, units[i]) : -1 };
+    return { ...w, z: v ? tropeLogits(net, v, f && { f, P: Math.round(f.length / T), a, b: Math.max(a + 2.5, b), haf }) : null, ti: net ? tropeIndex(net, units[i]) : -1 };
   });
   if (net) judgeTropes(net, words.map(w => ({ z: w.z, c: w.ti }))).forEach((t, i) => { words[i].tr = t; });
   return { marks, words, heard: words.filter(w => w.lp > LIM.heard).length / words.length };
 }
 /** מה שנשמר לכל מילה בהקלטת מורה: הציונים שלו, כדי לא לדרוש מהתלמיד יותר ממה שהבדיקה שומעת אצל המורה. */
-export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), st: r1(w.st?.s), tn: r1(w.tr?.s) }));
+export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), st: r1(w.st?.s), tw: r1(w.tr?.s) }));
 const r1 = x => (x == null ? null : Math.round(Math.max(-30, Math.min(30, x)) * 10) / 10);
 
 /** strict='note': ההגייה אף פעם לא טעות, ורק מה שהיה מסומן באדום ב"רגיל" מצוין בכתום. */
@@ -109,7 +109,7 @@ export function pronounce(w, t, strict = 'normal') {
 }
 /** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. המשקלות נבחרו כך שאותו סף יתאים גם כשאין מורה. */
 export const tuneScore = (err, tr, t) => {
-  const x = tr ? Math.max(-40, Math.min(3, tr.s - Math.min(0, t?.tn ?? 0))) : null;
+  const x = tr ? Math.max(-40, Math.min(3, tr.s - Math.min(0, t?.tw ?? 0))) : null;
   return err == null ? (x == null ? null : 2.4 - 0.4 * x) : x == null ? err * 3.1 : err * 1.36 - 2 - 0.4 * x;
 };
 

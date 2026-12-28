@@ -34,7 +34,7 @@ export async function stored(base) {
 
 const MIX = 0.7; // משקל המודל הראשון כששניים עובדים יחד. נבחר במדידה
 /**
- * files: פונקציות שמחזירות קובצי מודל, אחד או שניים. תיאור הניגון (f) בא מהאחרון.
+ * files: פונקציות שמחזירות קובצי מודל, אחד או שניים. תיאורי הניגון (f) של כולם מחוברים.
  * מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T, f: תיאור הניגון לכל מסגרת}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד.
  * stream(): אותו חישוב בזמן שהקול עוד מגיע, במנות קצרות, ואם המחשב לא מדביק את הקצב במנות ארוכות ויעילות יותר.
  * push(x) מוסיף קול ולא מחשב, step() מחשב מנה, end() מסיים ומחזיר {x, e, T}. run.speed: כמה שניות חישוב לשנייה של קול במכשיר הזה.
@@ -42,6 +42,8 @@ const MIX = 0.7; // משקל המודל הראשון כששניים עובדים
 export async function createModel(ort, files) {
   const K = PH.length, S = []; for (const get of files) S.push(await ort.InferenceSession.create(await get(), { executionProviders: ['wasm'] }));
   const norm = e => { for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; } return e; };
+  // תיאורי הניגון של המודלים, זה לצד זה בכל מסגרת
+  const side = (F, i0, i1) => { const P = F.reduce((q, m) => q + m.P, 0), o = new Float32Array((i1 - i0) * P); let k = 0; for (const { d, P: p } of F) { for (let t = i0; t < i1; t++) o.set(d.subarray(t * p, (t + 1) * p), (t - i0) * P + k); k += p; } return o; };
   /** החלק שמתחיל בדגימה a. last: x נגמר, ואין מה לחכות להמשך. */
   async function part(x, a, len, last, size = CHUNK) {
     const b0 = Math.max(0, a - PAD), b1 = Math.min(len, a + size + PAD); if (b1 - b0 < 1600 || (a && b1 - a < HOP)) return null;
@@ -49,11 +51,11 @@ export async function createModel(ort, files) {
     for (const q of g) m += q; m /= g.length; for (const q of g) v += (q - m) ** 2; v = Math.sqrt(v / g.length) + 1e-6;
     for (let i = 0; i < g.length; i++) g[i] = (g[i] - m) / v;
     const t0 = performance.now(), R = []; for (const s of S) { const r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }); R.push(s.outputNames.map(k => r[k].data)); }
-    const L = R[0][0], n = L.length / K, F = R.at(-1)[1], P = F ? F.length / n : 0;
+    const L = R[0][0], n = L.length / K, F = R.filter(r => r[1]).map(r => ({ d: r[1], P: r[1].length / n }));
     if (g.length >= 2 * RATE) { const v = (performance.now() - t0) / 1000 / (g.length / RATE); run.speed = run.speed ? 0.6 * run.speed + 0.4 * v : v; }
     const i0 = (a - b0) / HOP, i1 = last && a + size >= len ? n : i0 + size / HOP, e = norm(L.slice(i0 * K, i1 * K));
     if (S.length > 1) { const o = norm(R[1][0].slice(i0 * K, i1 * K)); for (let i = 0; i < e.length; i++) e[i] = MIX * e[i] + (1 - MIX) * o[i]; norm(e); }
-    return { e, f: F && F.slice(i0 * P, i1 * P) };
+    return { e, f: F.length ? side(F, i0, i1) : null };
   }
   const cat = E => { const e = new Float32Array(E.reduce((n, a) => n + a.length, 0)); let q = 0; for (const a of E) { e.set(a, q); q += a.length; } return e; };
   const join = E => { const e = cat(E.map(a => a.e)); return { e, T: e.length / K, f: E[0]?.f ? cat(E.map(a => a.f)) : null }; };
