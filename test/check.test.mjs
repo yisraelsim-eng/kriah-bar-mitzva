@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import * as C from '../js/ctc.js';
 import * as K from '../js/check.js';
 import * as G from '../js/gop.js';
+import * as AD from '../js/adapt.js';
+import * as DSP from '../js/dsp.js';
 import * as R from '../js/review.js';
 import * as L from '../js/learn.js';
 import { pool, round } from '../js/game.js';
@@ -44,13 +46,13 @@ test('בדיקה: קריאה נכונה עוברת, וכל סוג של טעות 
 test('הקלטות זמניות: כל פסוק קיים, והסימונים תקינים', () => {
   for (const v of d.verses) {
     const r = vo.verses[v.ref]; assert(r, v.ref); assert(fs.existsSync(new URL('data/voice/reeh/' + r.f, root)));
-    assert.equal(r.marks.length, v.units.length + 1); assert.equal(r.desc.length, v.units.length); assert('tr' in r.desc[0] && 'c' in r.desc[0]);
+    assert.equal(r.marks.length, v.units.length + 1); assert.equal(r.desc.length, v.units.length); assert('tn' in r.desc[0] && 'c' in r.desc[0]);
     r.marks.forEach((m, i) => assert(m >= (i ? r.marks[i - 1] : 0) && m <= r.dur + 0.05, v.ref));
   }
   assert(vo.license && vo.source); for (const ref in vo.notes) assert(V(ref), ref);
 });
 test('טעמים: אצל הקורא של ההקלטות רוב המילים מזוהות לפי הטעם הכתוב', () => {
-  const x = Object.values(vo.verses).flatMap(v => v.desc).filter(q => q.tr !== null); assert(x.length > 1500 && x.filter(q => q.tr > -1).length / x.length > 0.9);
+  const x = Object.values(vo.verses).flatMap(v => v.desc).filter(q => q.tn !== null); assert(x.length > 1500 && x.filter(q => q.tn > -8).length / x.length > 0.9);
   const net = K.tropeNet(J('trope.json')); assert(net.cls.length > 15 && net.nets[0].w1.length === net.mu.length * net.nets[0].b1.length);
 });
 test('המודל שלם ומתחת למגבלת GitHub', () => {
@@ -103,4 +105,25 @@ test('קריאה ברצף: זיהוי מקרי רחוק אחרי העצירה ל
   const w = s => [...s].map(c => (c === '1' ? { t0: 0, t1: 1 } : null)), n = '0'.repeat(12);
   assert.deepEqual(R.readRange(w('11111111' + n + '11')), [0, 8]); assert.deepEqual(R.readRange(w('1' + n + '11111111')), [13, 21]);
   assert.deepEqual(R.readRange(w('11111111' + n + '1111111')), [0, 27]); assert.deepEqual(R.readRange(w('111011011')), [0, 9]);
+});
+
+// ---------- התאמה לניגון של הקורא ----------
+test('הופכי של מטריצה', () => {
+  const { v, ld } = AD.inverse([2, 1, 1, 3], 2); [0.6, -0.2, -0.2, 0.4].forEach((x, i) => assert(Math.abs(v[i] - x) < 1e-9)); assert(Math.abs(ld - Math.log(5)) < 1e-9);
+});
+test('טעמים: קורא ששר טעם אחרת מהרגיל אבל בעקביות אינו טועה, ומי שהחליף טעם כן', () => {
+  // שלושה טעמים; אצל הקורא הזה הראשון נשמע רחוק מהממוצע הכללי
+  const I = q => [q, 0, 0, 0, q, 0, 0, 0, q], net = { cls: ['א', 'ב', 'ג'], fit: { m: [[0, 0, 0], [6, 0, 0], [0, 6, 0]], Pb: I(0.2), Pw: I(4), w: 0 } };
+  const own = [[3, 0, 3], [3.2, 0, 3], [2.9, 0.1, 3], [3, 0, 2.8]].map(z => ({ z, c: 0 })), b = [[6, 0, 0], [6.1, 0, 0]].map(z => ({ z, c: 1 }));
+  assert(AD.judgeTropes(net, [...own, ...b]).every(r => r.s > 0));
+  const bad = AD.judgeTropes(net, [...own, ...b, { z: [6, 0.1, 0], c: 0 }]).at(-1); assert(bad.s < -3); assert.equal(bad.best, 'ב');
+  // מה שנלמד מקריאה קודמת עוזר גם למילה בודדת
+  const voice = AD.learnVoice(AD.newVoice(net), own), x = [{ z: [3, 0, 3], c: 0 }]; assert(AD.judgeTropes(net, x, voice)[0].s > AD.judgeTropes(net, x)[0].s);
+  assert.deepEqual(AD.judgeTropes(net, [{ z: null, c: 0 }, { z: [0, 0, 0], c: -1 }]), [null, null]);
+});
+test('מאפיינים במנות זהים לחישוב בבת אחת', () => {
+  const x = Float32Array.from({ length: 48123 }, (_, i) => 0.3 * Math.sin(i * (0.05 + i * 1e-7)) * (i % 16000 < 12000 ? 1 : 0.01)), a = DSP.features(x), st = DSP.rawStream();
+  for (let n = 1700; n < x.length; n += 1700) st.add(x, n, false); st.add(x, x.length, true);
+  const b = DSP.assemble(DSP.gatherRaw(st.R, [[0, st.R.frames]])); assert.equal(a.frames, b.frames);
+  for (const k of ['pitch', 'mf', 'db']) a[k].forEach((v, i) => assert(Math.abs(v - b[k][i]) < 1e-3, k + i));
 });

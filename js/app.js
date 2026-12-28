@@ -45,8 +45,9 @@ function ask(title, body, buttons) {
 }
 let wid = 0; const wait = new Map();
 let worker; const LIVE = { fed: 0, done: 0, speed: 0 }; // כמה שניות של קול נמסרו לבודק, כמה חושבו, וכמה זמן לוקחת שנייה
+const prepped = new Set(); // הקלטות מורה שכבר נמסרו לבודק
 function spawn(why = 'הבודק נעצר') {
-  worker?.terminate(); for (const w of wait.values()) w.no(new Error(why)); wait.clear();
+  worker?.terminate(); prepped.clear(); for (const w of wait.values()) w.no(new Error(why)); wait.clear();
   const me = worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data }) => { if (data.live) return Object.assign(LIVE, data.live); const w = wait.get(data.id); wait.delete(data.id); if (w) data.error ? w.no(new Error(data.error)) : w.ok(data.r); };
   worker.onerror = e => { e.preventDefault?.(); if (me !== worker) return; const was = mlReady(); spawn(); if (was) mlSet({ state: 'err', e: 'הבודק נעצר, כנראה מחוסר זיכרון במכשיר' }); };
@@ -291,7 +292,7 @@ async function welcome() {
   if (set.seen && (set.asr !== null || set.told)) return;
   const r =   await ask(set.seen ? 'צריך להוריד את הבודק' : 'ברוכים הבאים', [
     el('ol.steps', {}, el('li', {}, 'בוחרים עליה. אפשר קודם לשמוע אותה.'), el('li', {}, 'לוחצים "לקרוא", קוראים את כל העליה ברצף, ולוחצים "סיימתי".'), el('li', {}, 'רואים איפה היו טעויות, ושומעים איך צריך.')),
-    set.asr === null && el('p.need', {}, el('b', {}, 'כדי לבדוק את הקריאה צריך להוריד קובץ אחד גדול, כ-200 מגה-בייט. '), 'זה קורה פעם אחת במכשיר הזה, ועדיף ברשת Wi-Fi. בינתיים אפשר להקשיב. הקול של הקורא נשאר במכשיר ולא נשלח לאף אחד.'),
+    set.asr === null && el('p.need', {}, el('b', {}, 'כדי לבדוק את הקריאה צריך להוריד קובץ אחד, כ-20 מגה-בייט. '), 'זה קורה פעם אחת במכשיר הזה, ולוקח בדרך כלל פחות מדקה. בינתיים אפשר להקשיב. הקול של הקורא נשאר במכשיר ולא נשלח לאף אחד.'),
   ].filter(Boolean), set.asr === null ? [['להוריד ולהתחיל', 'local', 'main big'], ['אחר כך', false, 'big']] : [['מתחילים', true, 'main big']]);
   setS({ seen: true, told: true });
   if (r === 'local') { setAsr('local'); if (V?.review) renderDock(); }
@@ -300,7 +301,7 @@ async function welcome() {
 async function asrConsent() {
   if (set.asr !== null) return;
   const r = await ask('להוריד את הבודק?', [
-    'כדי שהאתר יבדוק את המילים צריך להוריד קובץ גדול, כ-200 מגה-בייט. זה קורה פעם אחת, ובינתיים אפשר ללמוד.',
+    'כדי שהאתר יבדוק את המילים צריך להוריד קובץ, כ-20 מגה-בייט. זה קורה פעם אחת, ובינתיים אפשר ללמוד.',
     'הקול נשאר במחשב הזה ולא נשלח לאף אחד.',
     'בלי ההורדה האתר יבדוק רק את המנגינה. אפשר לשנות אחר כך במסך "למורה ולהורים".',
   ], [['להוריד', 'local', 'main big'], ['לא, רק מנגינה', false, 'big']]);
@@ -315,7 +316,7 @@ function mlText() {
   if (set.asr !== 'local') return [];
   if (ML.state === 'down') return [el('span', {}, `מוריד את הבדיקה המלאה: ${Math.floor(ML.p * 100)}%. אפשר ללמוד בינתיים.`), el('progress', { max: 1, value: ML.p })];
   if (ML.state === 'reload') return [el('span', {}, 'הבדיקה המלאה ירדה, ותופעל כשתעברו לקטע הבא.'), btn('להפעיל עכשיו', () => ML.go())];
-  if (ML.state === 'load') return [el('span', {}, 'מפעיל את הבודק. בטלפון זה יכול לקחת דקה או שתיים…')];
+  if (ML.state === 'load') return [el('span', {}, 'מפעיל את הבודק. בטלפון זה יכול לקחת חצי דקה…')];
   if (ML.state === 'work') return [el('span', {}, `מנתח את הקלטות המורה: ${ML.i} מתוך ${ML.n}. אפשר ללמוד בינתיים.`)];
   if (ML.state === 'err') return [el('span', {}, 'הבדיקה המלאה לא פועלת: ' + ML.e + '.'), btn('לנסות שוב', startModel)];
   return [];
@@ -420,6 +421,7 @@ async function startReview() {
   try {
     const m = await A.record(meter, tap());
     if (me !== V) { m.stop(); return; }
+    (async () => { for (const [v] of me.chunk) { if (!me.rec && !me.busy) return; await prepare(v).catch(() => {}); } })();
     me.rec = { m, at: Date.now() }; me.msg = null; me.sel = null; me.student = null;
     navigator.wakeLock?.request('screen').then(l => { if (me.rec || me.busy) lock = l; else l.release(); }, () => {});
     me.rec.tick = setInterval(() => { const c = $('#clock'); if (c) c.textContent = clock((Date.now() - me.rec.at) / 1000); }, 500);
@@ -429,13 +431,22 @@ async function startReview() {
 const clock = s => `${s / 60 | 0}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const unlock = () => { lock?.release(); lock = null; };
 function dropRec(me) { clearInterval(me.rec?.tick); document.body.classList.remove('reading'); }
+/** מוסר לבודק את הקלטת המורה לפסוק, פעם אחת, כדי שינתח אותה כבר בזמן הקריאה. */
+async function prepare(v) {
+  const src = voiceFor([[v]]), t = src && await teacher(v, src).catch(() => null); if (!t) return null;
+  const key = `${src} ${D.verses[v].ref} ${t.at ?? ''}`; if (!prepped.has(key)) { prepped.add(key); await analyze({ type: 'prep', key, low: t.low }); }
+  return { key, marks: t.marks, desc: t.desc };
+}
+/** מה שנלמד על הניגון של הקורא מהקריאה הרצופה האחרונה, ומשמש גם בלימוד קטע קטע. */
+const NIGUN = 'kriah:nigun', nigun = () => { try { return JSON.parse(localStorage.getItem(NIGUN)) || undefined; } catch { return undefined; } };
+const learnFrom = (me, r) => analyze({ type: 'learn', words: r.words.map((w, i) => ({ z: w.ok ? w.z : null, ti: w.ti, haf: kindOf(me.units[i].v) === 'haftara' })) }).then(v => localStorage.setItem(NIGUN, JSON.stringify(v))).catch(() => {});
 async function finishReview() {
   const me = V, { m } = me.rec; dropRec(me); me.rec = null; me.busy = true; me.stop = false; startWait(me); renderDock();
   try {
     const o = await m.stop(), verses = [], skip = [];
     for (const [v] of me.chunk) {
-      const src = voiceFor([[v]]), t = src && await teacher(v, src).catch(() => null), vs = D.verses[v];
-      verses.push({ units: vs.units, haf: kindOf(v) === 'haftara', t: t && { low: t.low, marks: t.marks, desc: t.desc } });
+      const src = voiceFor([[v]]), vs = D.verses[v];
+      verses.push({ units: vs.units, haf: kindOf(v) === 'haftara', t: await prepare(v) });
       vs.units.forEach((_, k) => skip.push(src === 'site' && !!VOICE.notes?.[vs.ref]?.skip?.includes(k)));
     }
     const x = lost(o) ? (await A.decode(o.blob)).low : null; if (x) { LIVE.fed = x.length / RATE; LIVE.done = 0; }
@@ -443,7 +454,7 @@ async function finishReview() {
     me.student = { pcm: r.pcm, rate: RATE, dur: r.pcm.length / RATE };
     if (r.voiced < 0.3 && r.read < 3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
     else if (r.read < 3) me.msg = { err: `לא זוהו כאן מילים מתוך ${sec().name}. כדאי לוודא שנבחרה העליה הנכונה.` };
-    else { if (me === V) { grade(r, null, { skip }); REV.set(secId, me); } }
+    else { if (me === V) { grade(r, null, { skip }); REV.set(secId, me); } learnFrom(me, r); }
   } catch (e) { me.msg = me.stop ? null : { err: 'הבדיקה נכשלה: ' + e.message + '. אפשר לנסות שוב.' }; }
   me.busy = false; me.wait = me.p = null; unlock();
   if (me === V) { renderDock(); paint(); refreshSide(); const b = errorsOf()[0]; if (b) showWord(b.i); }
@@ -455,7 +466,7 @@ async function finishRecord() {
     const [o, heard] = await Promise.all([m.stop(), asr?.stop()]), on = live && !lost(o);
     const st = on ? null : await A.decode(o.blob), t = await teacherChunk(me.chunk);
     if (t?.src === 'site') t.skip = me.units.map(({ v, k }) => !!VOICE.notes?.[D.verses[v].ref]?.skip?.includes(k));
-    const cmp = await analyzeFor(me, { type: 'check', s: st?.low, live: on, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, strictP: set.pron, useModel: mlReady() });
+    const cmp = await analyzeFor(me, { type: 'check', s: st?.low, live: on, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, strictP: set.pron, useModel: mlReady(), voice: nigun() });
     me.student = st || { pcm: cmp.pcm, rate: RATE, dur: cmp.pcm.length / RATE };
     if (me !== V) return;
     if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
@@ -568,7 +579,7 @@ function renderReview(dock) {
   else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, `קוראים את ${whole} ברצף. אם טועים, ממשיכים. בסיום לוחצים "סיימתי".`), el('span.meter', {}, el('i', { id: 'meter' })), el('span.clock', { id: 'clock' }, clock((Date.now() - V.rec.at) / 1000))));
   else if (V.msg?.err) kids.push(el('p.msg.err', { role: 'alert' }, V.msg.err));
   else if (R) kids.push(...reviewView(R));
-  else if (set.asr !== 'local') kids.push(el('p.msg', {}, 'כדי לבדוק קריאה ברצף צריך להוריד את הבודק, כ-200 מגה-בייט, פעם אחת. בלי זה אפשר להקשיב, או ללמוד קטע קטע.'));
+  else if (set.asr !== 'local') kids.push(el('p.msg', {}, 'כדי לבדוק קריאה ברצף צריך להוריד את הבודק, כ-20 מגה-בייט, פעם אחת. בלי זה אפשר להקשיב, או ללמוד קטע קטע.'));
   else if (ML.state === 'err') kids.push(el('p.msg', {}, 'הבודק לא פועל במכשיר הזה כרגע. אפשר להקשיב, או ללמוד קטע קטע עם בדיקת מנגינה.'));
   else if (!ready) kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : 'הבודק עוד לא מוכן, ההתקדמות מופיעה למעלה. בינתיים אפשר להקשיב, או לשחק.'), !playing && (V.game || btn('לשחק בינתיים', () => { V.game = playGame(); renderDock(); }, { cls: 'big' })));
   else kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : `קוראים את ${whole} ברצף, ובסוף רואים איפה היו טעויות.`), slow() > 30 && el('p.muted', {}, `המכשיר הזה איטי בבדיקה: אחרי הקריאה תהיה המתנה של ${span(slow())}. ב"קטע קטע" ההמתנה קצרה יותר.`));
@@ -843,7 +854,7 @@ async function renderSettings() {
     el('div.field', {}, el('b', {}, 'הנוסח'), el('p', {}, set.reader || set.nusach ? `ההקלטות: ${[set.reader, set.nusach && 'נוסח ' + set.nusach].filter(Boolean).join(', ')}.` : 'הנוסח נקבע לפי מי שמקליט, ועוד לא נרשם.'), el('div.form', { style: 'margin:0' }, el('label', {}, 'נוסח', el('input', { type: 'text', value: set.nusach, oninput: e => setS({ nusach: e.target.value }) })), havaraField()), el('small', {}, 'הנוסח הוא רישום בלבד: המנגינה נבדקת מול ההקלטה, בכל נוסח. ההברה משפיעה על בדיקת ההגייה.')),
     el('div.field', {}, el('b', {}, 'בדיקת אותיות, ניקוד והטעמה'),
       el('div', {}, el('span.seg', {}, [['local', 'מלאה, במחשב'], SP.supported && ['web', 'זיהוי של הדפדפן'], [false, 'כבויה']].filter(Boolean).map(([v, l]) => btn(l, () => { setAsr(v); renderSettings(); }, { 'aria-pressed': String(set.asr === v) })))),
-      el('small', {}, 'המלאה יורדת פעם אחת (כ-200 מגה-בייט) ורצה כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
+      el('small', {}, 'המלאה יורדת פעם אחת (כ-20 מגה-בייט) ורצה כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
       set.asr === 'local' && mlReady() && el('small', {}, (ML.info?.threads > 1 ? 'הבדיקה המלאה פועלת.' : 'הבדיקה המלאה פועלת, אבל בדפדפן הזה לאט. ב-Chrome או Edge מעודכנים היא מהירה יותר.') + ` בדיקה של דקת קריאה לוקחת ${span(60 * (LIVE.speed || ML.info?.speed || 1))}, ב-${ML.info?.threads > 1 ? ML.info.threads + ' ליבות' : 'ליבה אחת'}.`),
       set.asr !== 'local' && el('div', {}, btn('למחוק את המודל מהמחשב', async () => { await M.remove(); ML.state = 'off'; sessionStorage.removeItem('kriah:iso'); renderSettings(); }, { cls: 'quiet' }))),
     el('div.field', {}, el('b', {}, 'כמה להקפיד על אותיות, ניקוד והטעמה'), el('div', {}, pick('pron', [['note', 'רק לציין'], ['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'יש קולות שהבדיקה מבינה פחות טוב. אם הרבה מילים נכונות מסומנות, כדאי לעבור ל"מקל".')),

@@ -2,7 +2,8 @@
 import { readingOf, wordMarks } from './ctc.js';
 import * as G from './gop.js';
 import { trope, consonants } from './hebrew.js';
-import { tropeVec, tropeMatch } from './trope.js';
+import { tropeVec, tropeLogits, tropeIndex } from './trope.js';
+import { judgeTropes } from './adapt.js';
 import { compareMelody } from './dsp.js';
 
 // נקודות חשד לכל מילה, על האות, על התנועה ועל ההטעמה: ככל שהציון של gop.js נמוך יותר יש יותר נקודות, והן מצטברות.
@@ -20,7 +21,7 @@ export const points = (k, x) => (x == null ? 0 : PTS[k].reduce((s, w, i) => s + 
 
 const un = ({ s, d }) => { const b = atob(d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return Float32Array.from(new Int16Array(u.buffer), v => v * s); };
 /** data/trope.json -> מערכים */
-export const tropeNet = j => ({ ...j, nets: j.nets.map(n => ({ w1: un(n.w1), b1: un(n.b1), w2: un(n.w2), b2: un(n.b2) })) });
+export const tropeNet = j => ({ ...j, nets: j.nets.map(n => ({ w1: un(n.w1), b1: un(n.b1), w2: un(n.w2), b2: un(n.b2) })), head: j.head && { ...j.head, a: un(j.head.a), ab: un(j.head.ab), b: un(j.head.b), bb: un(j.head.bb) } });
 const VOWEL = { a: '\u05b7', e: '\u05b6', i: '\u05b4', o: '\u05b9', u: '\u05bb', '@': '\u05b0' };
 /** "רֶ": האות j עם התנועה v. */
 export const showSyl = (u, j, v) => readingOf(u).letters[j] + (VOWEL[v.toLowerCase()] || '');
@@ -33,18 +34,20 @@ export function stressSpan(ph, end) {
   const s0 = z && ph[z - 1].k == null ? ph[z - 1].t0 : ph[z].t0, s1 = z + 1 < ph.length ? ph[z + 1].t0 : end;
   return { s0: s0 - 2, s1: s1 - 2, f: ph.slice(z + 1).filter(o => o.k != null).length, ns: ph.filter(o => o.k != null).length };
 }
-/** ניתוח קטע: e = פלט המודל, ft = features. מחזיר {marks, words, heard} או null. */
-export function hear(units, e, T, ft, net, haf, given) {
+/** ניתוח קטע: {e, T, f} = פלט המודל (f: תיאור הניגון, אם יש), ft = features. מחזיר {marks, words, heard} או null. */
+export function hear(units, { e, T, f }, ft, net, haf, given) {
   const r = G.check(e, T, units); if (!r) return null;
   const marks = given || wordMarks(r.words.map(w => w.ph), ft.db, Math.min(T, ft.frames));
   const words = r.words.map((w, i) => {
     const a = marks[i] * 50, b = marks[i + 1] * 50, s = stressSpan(w.ph, b);
-    return { ...w, tr: s && net ? tropeMatch(net, tropeVec(ft.pitch, ft.db, a, b, s.s0, s.s1, s.f, s.ns, haf), units[i]) : null };
+    const v = s && net && tropeVec(ft.pitch, ft.db, a, b, s.s0, s.s1, s.f, s.ns, haf);
+    return { ...w, z: v ? tropeLogits(net, v, f && { f, a, b: Math.max(a + 2.5, b), haf }) : null, ti: net ? tropeIndex(net, units[i]) : -1 };
   });
+  if (net) judgeTropes(net, words.map(w => ({ z: w.z, c: w.ti }))).forEach((t, i) => { words[i].tr = t; });
   return { marks, words, heard: words.filter(w => w.lp > LIM.heard).length / words.length };
 }
 /** מה שנשמר לכל מילה בהקלטת מורה: הציונים שלו, כדי לא לדרוש מהתלמיד יותר ממה שהבדיקה שומעת אצל המורה. */
-export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), st: r1(w.st?.s), tr: r1(w.tr?.s) }));
+export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), st: r1(w.st?.s), tn: r1(w.tr?.s) }));
 const r1 = x => (x == null ? null : Math.round(Math.max(-30, Math.min(30, x)) * 10) / 10);
 
 /** strict='note': ההגייה אף פעם לא טעות, ורק מה שהיה מסומן באדום ב"רגיל" מצוין בכתום. */
@@ -58,17 +61,18 @@ export function pronounce(w, t, strict = 'normal') {
   return { ok: !red, why: red || sus ? ['letter', 'vowel', 'stress'][p.indexOf(Math.max(...p))] : null, sus };
 }
 /** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. */
-export const tuneScore = (err, tr, t) => { const x = tr ? Math.min(3, tr.s - Math.min(0, t?.tr ?? 0)) : null; return err == null ? (x == null ? null : 2.7 - 0.7 * x) : x == null ? err * 1.36 + 1.5 : err * 1.36 - 0.7 * x; };
+export const tuneScore = (err, tr, t) => { const x = tr ? Math.min(3, tr.s - Math.min(0, t?.tn ?? 0)) : null; return err == null ? (x == null ? null : 2.7 - 0.7 * x) : x == null ? err * 1.36 + 1.5 : err * 1.36 - 0.7 * x; };
 
 /**
  * בדיקת קטע אחד. S: features של התלמיד; em: {e, T} מהמודל או null; t: של המורה, או null: {ft, marks, desc}, או {mel, desc} כשהמנגינה כבר הושוותה.
+ * voice: מה שכבר ידוע על הניגון של הקורא (ראו adapt.js). later: בלי פסק דין על המנגינה, כי settle יבוא אחרי שכל העליה נבדקה.
  * words: לכל מילה המנגינה והזמנים; pron: ההגייה (null בלי מודל, או כשרוב המילים לא נשמעו, ואז deaf).
  */
-export function judge(S, em, { units, t, net, haf, strict = 'normal', strictP = 'normal' }) {
+export function judge(S, em, { units, t, net, haf, strict = 'normal', strictP = 'normal', voice = null, later = false }) {
   const out = { voiced: S.voiced, peak: S.peak, words: null, pron: null };
   if (S.voiced < 0.3) return out;
   if (t) Object.assign(out, t.mel ? { words: t.mel } : compareMelody(t.ft, S, t.marks, strict));
-  let h = em && hear(units, em.e, em.T, S, net, haf);
+  let h = em && hear(units, em, S, net, haf);
   // כשרוב המילים לא נשמעו עדיף לומר "לא שמעתי" מאשר לצבוע הכול באדום
   if (h && h.heard < 0.5) { out.deaf = true; h = null; }
   if (h) out.pron = h.words.map((w, i) => ({ c: w.c, v: w.v, st: w.st, ...pronounce(w, t?.desc?.[i], strictP) }));
@@ -77,11 +81,18 @@ export function judge(S, em, { units, t, net, haf, strict = 'normal', strictP = 
     const w = out.words?.[i] || { ok: null, err: null, t0: null, t1: null, skipped: false }, r = { ...w };
     if (h) {
       // המודל יודע טוב יותר מההשוואה למורה איפה כל מילה מתחילה
-      r.t0 = h.marks[i]; r.t1 = h.marks[i + 1]; r.trope = h.words[i].tr; r.skipped = h.words[i].lp < LIM.heard && w.skipped;
+      r.t0 = h.marks[i]; r.t1 = h.marks[i + 1]; r.z = h.words[i].z; r.ti = h.words[i].ti; r.skipped = h.words[i].lp < LIM.heard && w.skipped;
     }
-    r.score = tuneScore(w.err, r.trope, t?.desc?.[i]);
-    if (r.score !== null && !r.skipped) r.ok = r.score <= LIM.tune[strict] && !(w.flat && r.score > LIM.tune[strict] / 2);
     return r;
   });
+  if (!later) settle(out.words, { net, desc: t?.desc, strict, voice });
   return out;
+}
+/** פסק הדין על המנגינה. words (מ-judge) מתעדכנות במקום. מילים של תורה ושל הפטרה נשפטות בנפרד, כי הניגון שונה. */
+export function settle(words, { net, desc, strict = 'normal', voice = null }) {
+  const T = net ? judgeTropes(net, words.map(w => ({ z: w.z || null, c: w.ti ?? -1 })), voice) : [];
+  words.forEach((r, i) => {
+    r.trope = T[i] || null; r.score = tuneScore(r.err, r.trope, desc?.[i]);
+    if (r.score !== null && !r.skipped) r.ok = r.score <= LIM.tune[strict] && !(r.flat && r.score > LIM.tune[strict] / 2);
+  });
 }

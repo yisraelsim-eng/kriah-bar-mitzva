@@ -23,16 +23,17 @@ function pitchTrack(x, frames) {
   // סינון ודילול ל-8kHz: מספיק לקול אדם ומהיר פי ארבעה
   const y = new Float32Array(x.length >> 1);
   for (let i = 1; i < y.length - 1; i++) y[i] = 0.25 * x[2 * i - 1] + 0.5 * x[2 * i] + 0.25 * x[2 * i + 1];
-  const W = 320, tMin = 11, tMax = 115, f0 = new Float32Array(frames), d = new Float32Array(tMax + 2);
+  // החלון הוא שני חצאים, והחצי השני של מסגרת אחת הוא הראשון של הבאה: מחשבים כל חצי פעם אחת
+  const H = 160, W = 2 * H, tMin = 11, tMax = 115, f0 = new Float32Array(frames), d = new Float32Array(tMax + 2);
+  let A = new Float32Array(tMax + 2), B = new Float32Array(tMax + 2), have = -1;
+  const half = (s, o) => { for (let t = 1; t <= tMax + 1; t++) { let e = 0; for (let i = s; i < s + H; i += 2) { const q = y[i] - y[i + t], r = y[i + 1] - y[i + 1 + t]; e += q * q + r * r; } o[t] = e; } };
   for (let f = 0; f < frames; f++) {
     const s = Math.max(0, f * HOP / 2 + HOP / 4 - (W + tMax) / 2 | 0);
     if (s + W + tMax + 1 >= y.length) continue;
+    if (have === s) [A, B] = [B, A]; else half(s, A);
+    half(s + H, B); have = s + H;
     let run = 0, best = -1;
-    for (let t = 1; t <= tMax + 1; t++) {
-      let e = 0;
-      for (let i = s; i < s + W; i++) { const q = y[i] - y[i + t]; e += q * q; }
-      run += e; d[t] = run > 0 ? e * t / run : 1;
-    }
+    for (let t = 1; t <= tMax + 1; t++) { const e = A[t] + B[t]; run += e; d[t] = run > 0 ? e * t / run : 1; }
     for (let t = tMin; t <= tMax; t++) if (d[t] < 0.15) { while (t < tMax && d[t + 1] < d[t]) t++; best = t; break; }
     if (best < 0) { let m = 0.3; for (let t = tMin; t <= tMax; t++) if (d[t] < m) { m = d[t]; best = t; } }
     if (best < 0) continue;
@@ -63,8 +64,8 @@ function cleanPitch(p, loud) {
   return q;
 }
 
-/** מאפיינים לכל מסגרת: גובה, עוצמה, דיבור/שקט, ומקדמי הגייה מנורמלים לדובר. */
-export function features(x) {
+/** החלק הכבד, שתלוי רק בסביבה הקרובה של כל מסגרת: אפשר לחשב אותו במנות ולחבר (ראו rawStream, gatherRaw). */
+export function raw(x) {
   const frames = Math.max(1, Math.floor(x.length / HOP)), db = new Float32Array(frames), mf = new Float32Array(frames * NC);
   const re = new Float32Array(N), im = new Float32Array(N), lm = new Float32Array(NM);
   for (let f = 0; f < frames; f++) {
@@ -81,6 +82,31 @@ export function features(x) {
     }
     for (let c = 0; c < NC; c++) { let v = 0; for (let m = 0; m < NM; m++) v += lm[m] * Math.cos(Math.PI * (c + 1) * (m + 0.5) / NM); mf[f * NC + c] = v; }
   }
+  return { frames, db, mf, p: pitchTrack(x, frames) };
+}
+/** raw של קול שמגיע במנות. add(x, n): כל הקול עד עכשיו, n דגימות ממנו תקפות. last: אין המשך. */
+export function rawStream() {
+  const R = { frames: 0, db: new Float32Array(3000), mf: new Float32Array(3000 * NC), p: new Float32Array(3000) }, M = 3;
+  return {
+    R,
+    add(x, n, last) {
+      const to = last ? Math.max(1, Math.floor(n / HOP)) : Math.floor(n / HOP) - M, a = R.frames; if (to <= a) return;
+      if (to > R.db.length) for (const k of ['db', 'mf', 'p']) { const z = new Float32Array(to * 2 * (k === 'mf' ? NC : 1)); z.set(R[k]); R[k] = z; }
+      const s = Math.max(0, a - M), q = raw(x.subarray(s * HOP, Math.min(n, (to + M) * HOP)));
+      R.db.set(q.db.subarray(a - s, to - s), a); R.p.set(q.p.subarray(a - s, to - s), a); R.mf.set(q.mf.subarray((a - s) * NC, (to - s) * NC), a * NC); R.frames = to;
+    },
+  };
+}
+/** מחבר קטעים [מ, עד) של מסגרות. */
+export function gatherRaw(R, parts) {
+  const ps = parts.map(([a, b]) => [a, Math.min(b, R.frames)]).filter(([a, b]) => b > a), n = ps.reduce((s, [a, b]) => s + b - a, 0), o = { frames: Math.max(1, n), db: new Float32Array(Math.max(1, n)), mf: new Float32Array(Math.max(1, n) * NC), p: new Float32Array(Math.max(1, n)) }; let q = 0;
+  for (const [a, b] of ps) { o.db.set(R.db.subarray(a, b), q); o.p.set(R.p.subarray(a, b), q); o.mf.set(R.mf.subarray(a * NC, b * NC), q * NC); q += b - a; }
+  return o;
+}
+/** מאפיינים לכל מסגרת: גובה, עוצמה, דיבור/שקט, ומקדמי הגייה מנורמלים לדובר. */
+export const features = x => assemble(raw(x));
+/** משנה את r.mf במקום. */
+export function assemble({ frames, db, mf, p }) {
   const sorted = Float32Array.from(db).sort(), noise = sorted[Math.floor(frames * 0.1)], peak = sorted[Math.floor(frames * 0.95)];
   // הסף נשאר לפחות 12dB מתחת לשיא, כדי שגם הקלטה בלי שקט כלל תעבוד
   const thr = Math.min(peak - 12, Math.max(noise + 8, peak - 38));
@@ -96,7 +122,7 @@ export function features(x) {
   for (let i = 0; i < frames; i++) if (loud[i]) for (let c = 0; c < NC; c++) sd[c] += (mf[i * NC + c] - mu[c]) ** 2;
   for (let c = 0; c < NC; c++) sd[c] = Math.sqrt(sd[c] / (cnt || 1)) || 1;
   for (let i = 0; i < frames; i++) for (let c = 0; c < NC; c++) mf[i * NC + c] = (mf[i * NC + c] - mu[c]) / sd[c];
-  return { frames, db, loud, active, mf, pitch: cleanPitch(pitchTrack(x, frames), loud), voiced: cnt / FPS, thr, peak };
+  return { frames, db, loud, active, mf, pitch: cleanPitch(p, loud), voiced: cnt / FPS, thr, peak };
 }
 
 // ---------- ניחוש ראשוני של גבולות המילים בהקלטת המורה ----------

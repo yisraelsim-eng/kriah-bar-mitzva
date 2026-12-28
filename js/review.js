@@ -1,7 +1,7 @@
 // קריאה ברצף של עליה שלמה: איפה נקראה כל מילה, גם כשדילגו, חזרו אחורה או עצרו באמצע. בלי DOM ובלי רשת.
 import { phones, PH } from './phones.js';
-import { judge } from './check.js';
-import { features, compareMelody, RATE } from './dsp.js';
+import { judge, settle } from './check.js';
+import { assemble, gatherRaw, compareMelody, RATE } from './dsp.js';
 
 const K = PH.length, IX = Object.fromEntries(PH.map((p, i) => [p, i])), NEG = -1e30, FR = 50;
 // FILL: מחיר לכל מסגרת של דיבור שאינו בטקסט (חזרה, מילה למורה). SKIP: מחיר של מילה שלא נקראה, לכל צליל ועוד קבוע.
@@ -105,10 +105,10 @@ export function resampler(rate, out = 16000) {
 
 const HOP = RATE / FR;
 /**
- * בדיקת קריאה ברצף. x: הקול ב-16kHz; em: {e, T}; verses: [{units, haf, t: {low, marks, desc}|null}].
+ * בדיקת קריאה ברצף. S: raw של כל ההקלטה; em: {e, T}; verses: [{units, haf, t: {raw, marks, desc}|null}]. opt.voice: {tora, haf} מה שידוע על הניגון של הקורא.
  * מחזיר pron ו-words לכל מילה לפי הסדר, כמו judge אבל עם זמנים ביחס להקלטה כולה, וגם read: כמה מילים נקראו.
  */
-export function judgeAll(x, { e, T }, verses, opt, onVerse) {
+export function judgeAll(all, { e, T, f }, verses, opt, onVerse) {
   const units = verses.flatMap(v => v.units), loc = locate(e, T, units), range = readRange(loc.words);
   const none = why => ({ pron: { ok: why === 'skipped' ? false : null, why, sus: false }, word: { ok: null, err: null, t0: null, t1: null, skipped: false } });
   const res = units.map((_, i) => none(!range || i < range[0] || i >= range[1] ? 'unread' : loc.words[i] ? 'unheard' : 'skipped'));
@@ -117,13 +117,13 @@ export function judgeAll(x, { e, T }, verses, opt, onVerse) {
     const n = v.units.length, a = Math.max(base, range?.[0] ?? 0), b = Math.min(base + n, range?.[1] ?? 0), first = base; base += n;
     const ix = []; for (let i = a; i < b; i++) if (loc.words[i]) ix.push(i);
     if (ix.length) {
-      const { parts, time } = pieces(loc, a, b, T), S = features(gather(x, parts, HOP)); let t = null;
+      const { parts, time } = pieces(loc, a, b, T), S = assemble(gatherRaw(all, parts)); let t = null;
       if (v.t) {
         const m = v.t.marks, t0 = m[a - first], t1 = m[b - first];
-        t = { ft: features(v.t.low.subarray(t0 * RATE | 0, t1 * RATE | 0)), marks: m.slice(a - first, b - first + 1).map(z => z - t0) };
+        t = { ft: assemble(gatherRaw(v.t.raw, [[Math.round(t0 * FR), Math.round(t1 * FR)]])), marks: m.slice(a - first, b - first + 1).map(z => z - t0) };
         t.mel = compareMelody(t.ft, S, t.marks, opt.strict).words;
       }
-      const r = judge(S, { e: gather(e, parts, K), T: S.frames }, { ...opt, haf: v.haf, units: ix.map(i => units[i]), t: t && { mel: ix.map(i => t.mel[i - a]), desc: v.t.desc && ix.map(i => v.t.desc[i - first]) } });
+      const r = judge(S, { e: gather(e, parts, K), T: S.frames, f: f && gather(f, parts, f.length / T) }, { ...opt, later: true, haf: v.haf, units: ix.map(i => units[i]), t: t && { mel: ix.map(i => t.mel[i - a]), desc: v.t.desc && ix.map(i => v.t.desc[i - first]) } });
       voiced += r.voiced;
       ix.forEach((i, k) => {
         const w = r.words?.[k]; if (r.pron) res[i].pron = r.pron[k];
@@ -132,5 +132,8 @@ export function judgeAll(x, { e, T }, verses, opt, onVerse) {
     }
     onVerse?.(q + 1, verses.length);
   });
+  base = 0; const side = { true: [], false: [] };
+  for (const v of verses) for (let k = 0; k < v.units.length; k++, base++) if (loc.words[base]) side[!!v.haf].push([res[base].word, v.t?.desc?.[k]]);
+  for (const h of [true, false]) settle(side[h].map(x => x[0]), { net: opt.net, desc: side[h].map(x => x[1]), strict: opt.strict, voice: opt.voice?.[h ? 'haf' : 'tora'] });
   return { voiced, read: loc.words.filter(Boolean).length, pron: res.map(r => r.pron), words: res.map(r => r.word) };
 }

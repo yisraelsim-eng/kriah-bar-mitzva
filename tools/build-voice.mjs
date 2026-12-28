@@ -22,9 +22,9 @@ const out = {}, dst = path.join(ROOT, `data/voice/${id}`), warn = [];
 fs.mkdirSync(dst, { recursive: true });
 for (const s of D.sections) {
   if (s.id === 'M') continue; // המפטיר הוא סוף השביעי
-  const src = path.join(dir, `${prefix}${s.id}.mp3`), x = pcm(src), { e, T } = await model(x), ft = features(x), vs = [];
+  const src = path.join(dir, `${prefix}${s.id}.mp3`), x = pcm(src), em = await model(x), ft = features(x), vs = [];
   for (let v = s.v[0]; v <= s.v[1]; v++) vs.push(v);
-  const units = vs.flatMap(v => D.verses[v].units), h = hear(units, e, T, ft, net, s.kind === 'haftara'), { marks, words } = h, ds = describe(h); let k = 0;
+  const units = vs.flatMap(v => D.verses[v].units), h = hear(units, em, ft, net, s.kind === 'haftara'), { marks, words } = h, ds = describe(h); let k = 0;
   for (const v of vs) {
     const n = D.verses[v].units.length, a = marks[k], z = marks[k + n];
     // הפסקה קצרה משני הצדדים, בלי לגלוש לפסוק השכן

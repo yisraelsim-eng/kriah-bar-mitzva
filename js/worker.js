@@ -1,7 +1,8 @@
-// כל החישוב הכבד, מחוץ לחלון. הודעות: load, teacher, check, guess, ולקריאה ברצף: begin, feed, review.
-import { features, guessMarks, RATE } from './dsp.js';
+// כל החישוב הכבד, מחוץ לחלון. הודעות: load, teacher, check, guess, ולקריאה ברצף: begin, feed, prep, review.
+import { features, raw, rawStream, assemble, gatherRaw, guessMarks, RATE } from './dsp.js';
 import { setHavara } from './ctc.js';
 import { hear, describe, judge, tropeNet } from './check.js';
+import { newVoice, learnVoice } from './adapt.js';
 import { judgeAll, resampler } from './review.js';
 import { createModel, stored } from './model.js';
 
@@ -21,45 +22,48 @@ const load = ({ threads }) => (loading ||= (async () => {
 /** ניתוח הקלטת מורה עם המודל: גבולות מילים מדויקים, והציון של כל מילה אצלו. */
 async function teacher({ pcm, units, marks, haf }) {
   const ft = features(pcm); if (ft.voiced < 0.3) return null;
-  const { e, T } = await model(pcm), h = hear(units, e, T, ft, net, haf, marks);
+  const h = hear(units, await model(pcm), ft, net, haf, marks);
   if (!h || h.heard < 0.5) return null;
   return { marks: h.marks.map(t => Math.min(pcm.length / 16000, t)), desc: describe(h) };
 }
 // הקול מגיע במנות ומחושב תוך כדי הקריאה, כדי שבסוף יישארו רק השניות האחרונות.
 // הקול נכנס מיד כשהוא מגיע, גם באמצע חישוב: כך במכשיר איטי מה שהצטבר מחושב במנות גדולות ויעילות.
-let live = null, cur = null, pumping = false;
+let live = null, cur = null, pumping = false; const theirs = new Map(); // theirs: ניתוח הקלטות המורה, לפי מפתח
 const status = () => cur && postMessage({ live: { done: cur.done(), speed: model.speed } });
+const stream = () => { const st = model.stream(); st.raw = rawStream(); return st; };
+const pump = () => { if (pumping || !live) return; pumping = true; const { st } = live; q = q.then(async () => { try { do st.raw.add(...st.audio(), false); while (await st.step() && (status(), true)); } finally { pumping = false; } }).catch(() => {}); };
 const now = {
-  begin({ rate }) { cur?.cancel(); live = { rs: resampler(rate), st: model.stream() }; cur = live.st; },
-  feed({ pcm }) {
-    if (!live) return; live.st.push(live.rs.push(pcm));
-    if (!pumping) { pumping = true; const { st } = live; q = q.then(async () => { try { while (await st.step()) status(); } finally { pumping = false; } }).catch(() => {}); }
-  },
+  begin({ rate }) { cur?.cancel(); live = { rs: resampler(rate), st: stream() }; cur = live.st; },
+  feed({ pcm }) { if (!live) return; live.st.push(live.rs.push(pcm)); pump(); },
   drop() { cur?.cancel(); live = cur = null; },
 };
-/** מסיים את החישוב. x: הקול כולו, רק אם משהו הלך לאיבוד בדרך ומתחילים מחדש. */
+/** מכין מראש, בזמן הקריאה, את הקלטת המורה לפסוק אחד. */
+const prep = ({ key, low }) => { if (theirs.size > 400) theirs.clear(); theirs.set(key, raw(low)); };
+/** מסיים את החישוב. x: הקול כולו, רק אם משהו הלך לאיבוד בדרך ומתחילים מחדש. מחזיר את פלט המודל, הקול, ו-raw שלו. */
 async function finish(x) {
   const L = live; live = null; let st = L?.st;
-  if (x || !st) { st?.cancel(); st = cur = model.stream(); st.push(x); } else st.push(L.rs.end());
-  status(); return st.end(status);
+  if (x || !st) { st?.cancel(); st = cur = stream(); st.push(x); } else st.push(L.rs.end());
+  st.raw.add(...st.audio(), true); status(); return { ...await st.end(status), raw: st.raw.R };
 }
 /**
  * בדיקת קריאה של התלמיד. live: הקול כבר הגיע במנות; אחרת הוא ב-s. t/marks/desc של המורה יכולים לחסור; בלי מודל נבדקת רק המנגינה.
  * מחזיר גם את הקול שנבדק, להשמעה.
  */
-async function check({ s, live: on, t, marks, units, desc, strict, strictP, useModel, haf }) {
+async function check({ s, live: on, t, marks, units, desc, strict, strictP, useModel, haf, voice }) {
   let em = null;
-  if (useModel && model) { em = await finish(on ? null : s); s = em.x; }
-  const S = features(s);
-  return { ...judge(S, em, { units, t: t && { ft: features(t), marks, desc }, net, haf, strict, strictP }), pcm: em && on ? em.x : null };
+  if (useModel && model) em = await finish(on ? null : s);
+  const S = em ? assemble(gatherRaw(em.raw, [[0, em.raw.frames]])) : features(s);
+  return { ...judge(S, em, { units, t: t && { ft: features(t), marks, desc }, net, haf, strict, strictP, voice: voice?.[haf ? 'haf' : 'tora'] }), pcm: em && on ? em.x : null };
 }
-/** קריאה ברצף. verses: [{units, haf, t}]. */
-async function review({ verses, x, strict, strictP }) {
+/** קריאה ברצף. verses: [{units, haf, t: {key, marks, desc}|null}]. */
+async function review({ verses, x, strict, strictP, voice }) {
   const em = await finish(x);
-  return { ...judgeAll(em.x, em, verses, { net, strict, strictP }), pcm: em.x };
+  return { ...judgeAll(em.raw, em, verses.map(v => ({ ...v, t: v.t && theirs.has(v.t.key) ? { ...v.t, raw: theirs.get(v.t.key) } : null })), { net, strict, strictP, voice }), pcm: em.x };
 }
+/** מצרף מילים שנבדקו למה שיודעים על הניגון של הקורא. words: [{z, ti, haf}] */
+const learn = ({ words }) => Object.fromEntries(['tora', 'haf'].map(h => [h, learnVoice(newVoice(net), words.filter(w => !!w.haf === (h === 'haf')).map(w => ({ z: w.z, c: w.ti })))]));
 
-const run = { load, teacher, check, review, guess: m => guessMarks(features(m.pcm), m.weights) };
+const run = { load, teacher, check, review, prep, learn, guess: m => guessMarks(features(m.pcm), m.weights) };
 let q = Promise.resolve();
 onmessage = ({ data: m }) => { if (now[m.type]) return now[m.type](m); q = q.then(async () => {
   setHavara(m.havara);
