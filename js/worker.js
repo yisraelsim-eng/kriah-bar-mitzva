@@ -1,20 +1,21 @@
 // כל החישוב הכבד, מחוץ לחלון. הודעות: load, teacher, check, guess, ולקריאה ברצף: begin, feed, prep, review.
 import { features, raw, rawStream, assemble, gatherRaw, guessMarks, RATE } from './dsp.js';
 import { setHavara } from './ctc.js';
-import { hear, describe, judge, tropeNet } from './check.js';
+import { hear, describe, judge, setModel, tropeNet } from './check.js';
 import { newVoice, learnVoice } from './adapt.js';
 import { judgeAll, resampler } from './review.js';
 import { createModel, stored } from './model.js';
 
 const ROOT = new URL('../', import.meta.url).href;
+const DIR = { full: ['model/', 'model-fast/'], fast: ['model-fast/'] };
 let model = null, loading = null, net = null;
-const load = ({ threads }) => (loading ||= (async () => {
+const load = ({ threads, kind }) => (loading ||= (async () => {
   const ort = await import(ROOT + 'vendor/ort/ort.wasm.min.mjs');
   ort.env.wasm.wasmPaths = ROOT + 'vendor/ort/';
   const hc = navigator.hardwareConcurrency || 1;
   ort.env.wasm.numThreads = threads || (self.crossOriginIsolated ? Math.min(8, hc <= 4 ? hc : Math.ceil(hc / 2)) : 1);
-  net = tropeNet(await (await fetch(ROOT + 'data/trope.json')).json());
-  model = await createModel(ort, await stored(ROOT + 'model/'));
+  setModel(kind); net = tropeNet(await (await fetch(ROOT + 'data/trope.json')).json());
+  model = await createModel(ort, DIR[kind].map(d => () => stored(ROOT + d)));
   await model(new Float32Array(3 * RATE)); // הרצה ראשונה איטית, ומודדת את מהירות המכשיר
   return { threads: ort.env.wasm.numThreads, speed: model.speed };
 })().catch(e => { loading = null; throw e; }));

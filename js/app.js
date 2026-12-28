@@ -56,11 +56,15 @@ spawn();
 const analyze = m => new Promise((ok, no) => { m.id = ++wid; m.havara = set.havara; wait.set(m.id, { ok, no }); worker.postMessage(m); });
 /** טוען את הבודק. יש דפדפנים שבהם החישוב בכמה ליבות נתקע בהפעלה: אז מפעילים מחדש בליבה אחת. */
 async function loadModel() {
-  const go = async (threads, sec) => { let t; try { return await Promise.race([analyze({ type: 'load', threads }), new Promise((_, no) => { t = setTimeout(() => no(new Error('ההפעלה נתקעה')), sec * 1000); })]); } catch (e) { spawn(); throw e; } finally { clearTimeout(t); } };
+  const go = async (threads, sec) => { let t; try { return await Promise.race([analyze({ type: 'load', threads, kind: KIND }), new Promise((_, no) => { t = setTimeout(() => no(new Error('ההפעלה נתקעה')), sec * 1000); })]); } catch (e) { spawn(); throw e; } finally { clearTimeout(t); } };
   if (!crossOriginIsolated || localStorage.getItem('kriah:one')) return go(1, 240);
   try { return await go(0, 90); } catch { const r = await go(1, 240); localStorage.setItem('kriah:one', '1'); return r; }
 }
 
+// הבודק המדויק כבד לטלפון, ולכן שם ברירת המחדל היא המהיר. החלפה בהגדרות טוענת את הדף מחדש
+const KIND = set.model || (matchMedia('(pointer: coarse) and (hover: none)').matches ? 'fast' : 'full'), SIZE = KIND === 'fast' ? 'כ-20 מגה-בייט' : 'כ-200 מגה-בייט';
+/** תיאור המורה, רק אם חושב עם אותו מודל. */
+const okDesc = r => S.okDesc(r.desc) && (r.dk || 'full') === KIND;
 const sec = () => D.sections.find(s => s.id === secId);
 const state = () => (P.sections[secId] ||= L.newState(sec()));
 const saveP = () => S.saveProgress(D.id, P);
@@ -80,7 +84,7 @@ async function teacher(v, src) {
     cache.set(key, d);
     if (cache.size > 10) cache.delete(cache.keys().next().value);
   }
-  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: S.okDesc(r.desc) ? r.desc : null };
+  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: src === 'site' ? (KIND === 'fast' ? r.fast : r.desc) || null : okDesc(r) ? r.desc : null };
 }
 const evenMarks = (v, dur) => {
   const w = v.units.map(H.durationWeight), sum = w.reduce((a, b) => a + b); let t = 0;
@@ -292,7 +296,7 @@ async function welcome() {
   if (set.seen && (set.asr !== null || set.told)) return;
   const r =   await ask(set.seen ? 'צריך להוריד את הבודק' : 'ברוכים הבאים', [
     el('ol.steps', {}, el('li', {}, 'בוחרים עליה. אפשר קודם לשמוע אותה.'), el('li', {}, 'לוחצים "לקרוא", קוראים את כל העליה ברצף, ולוחצים "סיימתי".'), el('li', {}, 'רואים איפה היו טעויות, ושומעים איך צריך.')),
-    set.asr === null && el('p.need', {}, el('b', {}, 'כדי לבדוק את הקריאה צריך להוריד קובץ אחד, כ-20 מגה-בייט. '), 'זה קורה פעם אחת במכשיר הזה, ולוקח בדרך כלל פחות מדקה. בינתיים אפשר להקשיב. הקול של הקורא נשאר במכשיר ולא נשלח לאף אחד.'),
+    set.asr === null && el('p.need', {}, el('b', {}, `כדי לבדוק את הקריאה צריך להוריד קובץ אחד, ${SIZE}. `), `זה קורה פעם אחת במכשיר הזה${KIND === 'full' ? ', ועדיף ברשת Wi-Fi' : ''}. ` + 'בינתיים אפשר להקשיב. הקול של הקורא נשאר במכשיר ולא נשלח לאף אחד.'),
   ].filter(Boolean), set.asr === null ? [['להוריד ולהתחיל', 'local', 'main big'], ['אחר כך', false, 'big']] : [['מתחילים', true, 'main big']]);
   setS({ seen: true, told: true });
   if (r === 'local') { setAsr('local'); if (V?.review) renderDock(); }
@@ -301,7 +305,7 @@ async function welcome() {
 async function asrConsent() {
   if (set.asr !== null) return;
   const r = await ask('להוריד את הבודק?', [
-    'כדי שהאתר יבדוק את המילים צריך להוריד קובץ, כ-20 מגה-בייט. זה קורה פעם אחת, ובינתיים אפשר ללמוד.',
+    `כדי שהאתר יבדוק את המילים צריך להוריד קובץ, ${SIZE}. ` + 'זה קורה פעם אחת, ובינתיים אפשר ללמוד.',
     'הקול נשאר במחשב הזה ולא נשלח לאף אחד.',
     'בלי ההורדה האתר יבדוק רק את המנגינה. אפשר לשנות אחר כך במסך "למורה ולהורים".',
   ], [['להוריד', 'local', 'main big'], ['לא, רק מנגינה', false, 'big']]);
@@ -309,7 +313,7 @@ async function asrConsent() {
 }
 
 // ---------- המודל המקומי ----------
-const MODEL = new URL('../model/', import.meta.url).href;
+const MODEL = (KIND === 'fast' ? ['../model-fast/'] : ['../model/', '../model-fast/']).map(d => new URL(d, import.meta.url).href);
 let ML = { state: 'off', p: 0 }; // off | down | load | ready | err
 const mlShow = () => { const e = $('#ml'); e.replaceChildren(...mlText()); e.hidden = !e.childNodes.length; };
 function mlText() {
@@ -349,7 +353,7 @@ const mlReady = () => set.asr === 'local' && ['ready', 'work'].includes(ML.state
 let describing = false;
 async function describeRecs() {
   if (describing || !mlReady()) return; describing = true;
-  const need = v => { const r = recs.get(v.ref); return r && !S.okDesc(r.desc) && r.nodesc !== 2; }, todo = () => D.verses.findIndex(need);
+  const need = v => { const r = recs.get(v.ref); return r && !okDesc(r) && r.nodesc !== 2; }, todo = () => D.verses.findIndex(need);
   try {
     let i = 0; const n = D.verses.filter(need).length;
     for (let v; mlReady() && (v = todo()) >= 0;) {
@@ -363,7 +367,7 @@ async function describeOne(v) {
   const vs = D.verses[v], r = recs.get(vs.ref); let o = null;
   try { const { low } = await A.decode(r.blob); o = await analyze({ type: 'teacher', pcm: low, units: vs.units, marks: r.manual ? r.marks : null, haf: kindOf(v) === 'haftara' }); } catch { /* נשאר הניחוש */ }
   if (recs.get(vs.ref) !== r) return; // הוקלט מחדש בינתיים
-  const nr = o ? { ...r, marks: o.marks, desc: o.desc } : { ...r, desc: null, nodesc: 2 };
+  const nr = o ? { ...r, marks: o.marks, desc: o.desc, dk: KIND } : { ...r, desc: null, nodesc: 2 };
   recs.set(vs.ref, nr); await S.putRec(nr);
 }
 async function toggleRecord() {
@@ -579,7 +583,7 @@ function renderReview(dock) {
   else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, `קוראים את ${whole} ברצף. אם טועים, ממשיכים. בסיום לוחצים "סיימתי".`), el('span.meter', {}, el('i', { id: 'meter' })), el('span.clock', { id: 'clock' }, clock((Date.now() - V.rec.at) / 1000))));
   else if (V.msg?.err) kids.push(el('p.msg.err', { role: 'alert' }, V.msg.err));
   else if (R) kids.push(...reviewView(R));
-  else if (set.asr !== 'local') kids.push(el('p.msg', {}, 'כדי לבדוק קריאה ברצף צריך להוריד את הבודק, כ-20 מגה-בייט, פעם אחת. בלי זה אפשר להקשיב, או ללמוד קטע קטע.'));
+  else if (set.asr !== 'local') kids.push(el('p.msg', {}, `כדי לבדוק קריאה ברצף צריך להוריד את הבודק, ${SIZE}, ` + 'פעם אחת. בלי זה אפשר להקשיב, או ללמוד קטע קטע.'));
   else if (ML.state === 'err') kids.push(el('p.msg', {}, 'הבודק לא פועל במכשיר הזה כרגע. אפשר להקשיב, או ללמוד קטע קטע עם בדיקת מנגינה.'));
   else if (!ready) kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : 'הבודק עוד לא מוכן, ההתקדמות מופיעה למעלה. בינתיים אפשר להקשיב, או לשחק.'), !playing && (V.game || btn('לשחק בינתיים', () => { V.game = playGame(); renderDock(); }, { cls: 'big' })));
   else kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : `קוראים את ${whole} ברצף, ובסוף רואים איפה היו טעויות.`), slow() > 30 && el('p.muted', {}, `המכשיר הזה איטי בבדיקה: אחרי הקריאה תהיה המתנה של ${span(slow())}. ב"קטע קטע" ההמתנה קצרה יותר.`));
@@ -765,7 +769,7 @@ async function recordTeacher() {
     if (!marks) throw new Error('כמעט לא נשמע קול. הפסוק לא נשמר');
     let sc = null;
     if (heard?.alts.length) { sc = vs.units.map(() => 0); for (const a of heard.alts) H.alignTranscript(vs.units, a, set.havara).forEach((r, i) => { sc[i] = Math.max(sc[i], +r.score.toFixed(2)); }); }
-    const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, desc: full?.desc || null, at: Date.now() };
+    const rec = { ref: vs.ref, blob, dur: d.dur, marks, manual: false, asr: sc, desc: full?.desc || null, dk: KIND, at: Date.now() };
     const odd = full?.desc.map((w, i) => (Math.min(w.c ?? 0, w.v ?? 0) < -6 ? vs.units[i].p : null)).filter(Boolean) || [];
     await S.putRec(rec); recs.set(vs.ref, rec);
     me.msg = clipped ? { err: 'נשמר, אבל הקול היה חזק מדי ונחתך. כדאי להתרחק מעט מהמיקרופון ולהקליט שוב.' } : odd.length ? { ok: `נשמר. כדאי להקשיב שוב: ${odd.join(', ')} לא זוהה היטב.` } : { ok: 'נשמר.' };
@@ -855,8 +859,10 @@ async function renderSettings() {
     el('div.field', {}, el('b', {}, 'הנוסח'), el('p', {}, set.reader || set.nusach ? `ההקלטות: ${[set.reader, set.nusach && 'נוסח ' + set.nusach].filter(Boolean).join(', ')}.` : 'הנוסח נקבע לפי מי שמקליט, ועוד לא נרשם.'), el('div.form', { style: 'margin:0' }, el('label', {}, 'נוסח', el('input', { type: 'text', value: set.nusach, oninput: e => setS({ nusach: e.target.value }) })), havaraField()), el('small', {}, 'הנוסח הוא רישום בלבד: המנגינה נבדקת מול ההקלטה, בכל נוסח. ההברה משפיעה על בדיקת ההגייה.')),
     el('div.field', {}, el('b', {}, 'בדיקת אותיות, ניקוד והטעמה'),
       el('div', {}, el('span.seg', {}, [['local', 'מלאה, במחשב'], SP.supported && ['web', 'זיהוי של הדפדפן'], [false, 'כבויה']].filter(Boolean).map(([v, l]) => btn(l, () => { setAsr(v); renderSettings(); }, { 'aria-pressed': String(set.asr === v) })))),
-      el('small', {}, 'המלאה יורדת פעם אחת (כ-20 מגה-בייט) ורצה כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
+      el('small', {}, `המלאה יורדת פעם אחת (${SIZE}) ורצה` + ' כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
       set.asr === 'local' && mlReady() && el('small', {}, (ML.info?.threads > 1 ? 'הבדיקה המלאה פועלת.' : 'הבדיקה המלאה פועלת, אבל בדפדפן הזה לאט. ב-Chrome או Edge מעודכנים היא מהירה יותר.') + ` בדיקה של דקת קריאה לוקחת ${span(60 * (LIVE.speed || ML.info?.speed || 1))}, ב-${ML.info?.threads > 1 ? ML.info.threads + ' ליבות' : 'ליבה אחת'}.`),
+      set.asr === 'local' && el('div', {}, el('span.seg', {}, [['full', 'בודק מדויק'], ['fast', 'בודק מהיר']].map(([v, l]) => btn(l, () => { if (v !== KIND) { setS({ model: v }); location.reload(); } }, { 'aria-pressed': String(KIND === v) })))),
+      set.asr === 'local' && el('small', {}, 'המהיר (20 מגה-בייט) מסיים כמעט מיד, ומתאים לטלפון. המדויק (200 מגה-בייט) איטי יותר, ותופס יותר טעויות באותיות, בניקוד ובהטעמה. את הטעמים שניהם שומעים אותו דבר.'),
       set.asr !== 'local' && el('div', {}, btn('למחוק את המודל מהמחשב', async () => { await M.remove(); ML.state = 'off'; sessionStorage.removeItem('kriah:iso'); renderSettings(); }, { cls: 'quiet' }))),
     el('div.field', {}, el('b', {}, 'כמה להקפיד על אותיות, ניקוד והטעמה'), el('div', {}, pick('pron', [['note', 'רק לציין'], ['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'יש קולות שהבדיקה מבינה פחות טוב. אם הרבה מילים נכונות מסומנות, כדאי לעבור ל"מקל".')),
     el('div.field', {}, el('b', {}, 'כמה להקפיד על המנגינה'), el('div', {}, pick('strict', [['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'אם מילים שנקראו טוב מסומנות באדום, כדאי לעבור ל"מקל".')),

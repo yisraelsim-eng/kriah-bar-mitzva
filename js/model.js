@@ -3,50 +3,56 @@
 import { PH } from './phones.js';
 const STORE = 'kriah-model', RATE = 16000, HOP = 320, CHUNK = 24 * RATE, PAD = 2 * RATE, SHORT = 8 * RATE; // SHORT: מנה קצרה, כשמחשבים תוך כדי קריאה
 
-export const modelInfo = async base => (await fetch(base + 'index.json')).json();
-export async function isStored(base) {
-  try { const c = await caches.open(STORE), i = await modelInfo(base); return (await Promise.all(i.parts.map(p => c.match(base + p.name)))).every(Boolean); } catch { return false; }
+const one = async base => { const { parts, size } = await (await fetch(base + 'index.json')).json(); return { size, parts: parts.map(p => ({ url: base + p.name, size: p.size })) }; };
+/** bases: תיקיות של מודלים שעובדים יחד. */
+export const modelInfo = async bases => { const l = await Promise.all(bases.map(one)); return { size: l.reduce((n, i) => n + i.size, 0), parts: l.flatMap(i => i.parts) }; };
+export async function isStored(bases) {
+  try { const c = await caches.open(STORE), i = await modelInfo(bases); return (await Promise.all(i.parts.map(p => c.match(p.url)))).every(Boolean); } catch { return false; }
 }
 /** מוריד את חלקי המודל שעוד לא נשמרו. אפשר להפסיק ולהמשיך מאותו חלק. */
-export async function download(base, onProgress, signal) {
-  const c = await caches.open(STORE), { parts, size } = await modelInfo(base); let done = 0;
+export async function download(bases, onProgress, signal) {
+  const c = await caches.open(STORE), { parts, size } = await modelInfo(bases); let done = 0;
   // גרסה ישנה של המודל נמחקת, שלא תתפוס מקום
-  for (const r of await c.keys()) if (!parts.some(p => r.url === base + p.name)) await c.delete(r);
+  for (const r of await c.keys()) if (bases.some(b => r.url.startsWith(b)) && !parts.some(p => r.url === p.url)) await c.delete(r);
   for (const p of parts) {
-    if (!await c.match(base + p.name)) {
-      const r = await fetch(base + p.name, { signal, cache: 'no-store' }); if (!r.ok) throw new Error('חלק מהמודל לא ירד (' + r.status + ')');
+    if (!await c.match(p.url)) {
+      const r = await fetch(p.url, { signal, cache: 'no-store' }); if (!r.ok) throw new Error('חלק מהמודל לא ירד (' + r.status + ')');
       const buf = []; let n = 0;
       for (const rd = r.body.getReader(); ;) { const { value, done: end } = await rd.read(); if (end) break; buf.push(value); n += value.length; onProgress((done + n) / size); }
       if (n !== p.size) throw new Error('ההורדה נקטעה');
-      await c.put(base + p.name, new Response(new Blob(buf)));
+      await c.put(p.url, new Response(new Blob(buf)));
     }
     done += p.size; onProgress(done / size);
   }
 }
 export const remove = () => caches.delete(STORE);
 export async function stored(base) {
-  const c = await caches.open(STORE), { parts, size } = await modelInfo(base), out = new Uint8Array(size); let o = 0;
-  for (const p of parts) { out.set(new Uint8Array(await (await c.match(base + p.name)).arrayBuffer()), o); o += p.size; }
+  const c = await caches.open(STORE), { parts, size } = await one(base), out = new Uint8Array(size); let o = 0;
+  for (const p of parts) { out.set(new Uint8Array(await (await c.match(p.url)).arrayBuffer()), o); o += p.size; }
   return out;
 }
 
+const MIX = 0.7; // משקל המודל הראשון כששניים עובדים יחד. נבחר במדידה
 /**
+ * files: פונקציות שמחזירות קובצי מודל, אחד או שניים. תיאור הניגון (f) בא מהאחרון.
  * מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T, f: תיאור הניגון לכל מסגרת}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד.
  * stream(): אותו חישוב בזמן שהקול עוד מגיע, במנות קצרות, ואם המחשב לא מדביק את הקצב במנות ארוכות ויעילות יותר.
  * push(x) מוסיף קול ולא מחשב, step() מחשב מנה, end() מסיים ומחזיר {x, e, T}. run.speed: כמה שניות חישוב לשנייה של קול במכשיר הזה.
  */
-export async function createModel(ort, bytes) {
-  const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }), K = PH.length;
+export async function createModel(ort, files) {
+  const K = PH.length, S = []; for (const get of files) S.push(await ort.InferenceSession.create(await get(), { executionProviders: ['wasm'] }));
+  const norm = e => { for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; } return e; };
   /** החלק שמתחיל בדגימה a. last: x נגמר, ואין מה לחכות להמשך. */
   async function part(x, a, len, last, size = CHUNK) {
     const b0 = Math.max(0, a - PAD), b1 = Math.min(len, a + size + PAD); if (b1 - b0 < 1600 || (a && b1 - a < HOP)) return null;
     const g = Float32Array.from(x.subarray(b0, b1)); let m = 0, v = 0;
     for (const q of g) m += q; m /= g.length; for (const q of g) v += (q - m) ** 2; v = Math.sqrt(v / g.length) + 1e-6;
     for (let i = 0; i < g.length; i++) g[i] = (g[i] - m) / v;
-    const t0 = performance.now(), r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }), L = r[s.outputNames[0]].data, n = L.length / K, F = r[s.outputNames[1]]?.data, P = F ? F.length / n : 0;
+    const t0 = performance.now(), R = []; for (const s of S) { const r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }); R.push(s.outputNames.map(k => r[k].data)); }
+    const L = R[0][0], n = L.length / K, F = R.at(-1)[1], P = F ? F.length / n : 0;
     if (g.length >= 2 * RATE) { const v = (performance.now() - t0) / 1000 / (g.length / RATE); run.speed = run.speed ? 0.6 * run.speed + 0.4 * v : v; }
-    const i0 = (a - b0) / HOP, i1 = last && b1 === len ? n : i0 + size / HOP, e = L.slice(i0 * K, i1 * K);
-    for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; }
+    const i0 = (a - b0) / HOP, i1 = last && a + size >= len ? n : i0 + size / HOP, e = norm(L.slice(i0 * K, i1 * K));
+    if (S.length > 1) { const o = norm(R[1][0].slice(i0 * K, i1 * K)); for (let i = 0; i < e.length; i++) e[i] = MIX * e[i] + (1 - MIX) * o[i]; norm(e); }
     return { e, f: F && F.slice(i0 * P, i1 * P) };
   }
   const cat = E => { const e = new Float32Array(E.reduce((n, a) => n + a.length, 0)); let q = 0; for (const a of E) { e.set(a, q); q += a.length; } return e; };

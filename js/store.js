@@ -19,11 +19,12 @@ export const putRec = r => tx('readwrite', s => s.put(r));
 export const delRec = ref => tx('readwrite', s => s.delete(ref));
 
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-export const DEFAULTS = { reader: '', nusach: '', havara: 'israeli', asr: null, strict: 'normal', pron: 'note', mic: '', mode: 'review', show: 'auto', seen: false, told: false, lines: true, help: false, nikud: true, taamim: true, size: 46, speed: 1, auto: false };
+export const DEFAULTS = { reader: '', nusach: '', havara: 'israeli', asr: null, strict: 'normal', pron: 'note', mic: '', mode: 'review', model: null, show: 'auto', seen: false, told: false, lines: true, help: false, nikud: true, taamim: true, size: 46, speed: 1, auto: false };
 export const settings = { ...DEFAULTS, ...get('kriah:settings', {}) };
 if (settings.asr === true) settings.asr = 'web'; // גרסה קודמת
 // mode: 'review' = חזרה על כל העליה ברצף, 'chunk' = לימוד קטע קטע
 // pron: 'note' = טעויות הגייה, ניקוד והטעמה רק מצוינות; אחרת רמת ההקפדה (easy, normal, hard)
+// model: 'full' = הבודק המדויק, 'fast' = המהיר, null = לפי המכשיר
 // asr: null = עוד לא נבחר, 'local' = מודל במחשב, 'web' = זיהוי הדיבור של הדפדפן, false = כבוי
 export const saveSettings = () => localStorage.setItem('kriah:settings', JSON.stringify(settings));
 export const loadProgress = id => ({ sections: {}, words: {}, last: null, ...get('kriah:progress:' + id, {}) });
@@ -53,7 +54,7 @@ export async function readImport(file) {
     for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
     return {
       ref: r.ref, blob: new Blob([u], { type: /^audio\//.test(mime) ? mime : 'audio/webm' }), dur: +r.dur || 0, at: +r.at || 0, manual: !!r.manual,
-      marks: Array.isArray(r.marks) ? r.marks.map(Number) : null, asr: Array.isArray(r.asr) ? r.asr.map(Number) : null, desc: okDesc(r.desc) ? r.desc : null,
+      marks: Array.isArray(r.marks) ? r.marks.map(Number) : null, asr: Array.isArray(r.asr) ? r.asr.map(Number) : null, desc: okDesc(r.desc) ? r.desc : null, dk: r.dk === 'fast' ? 'fast' : 'full',
     };
   });
   return { reader: String(j.reader || ''), nusach: String(j.nusach || ''), havara: j.havara === 'ashkenazi' ? 'ashkenazi' : 'israeli', items };

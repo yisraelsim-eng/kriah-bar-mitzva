@@ -11,6 +11,7 @@ import * as L from '../js/learn.js';
 import { pool, round } from '../js/game.js';
 import { phones, PH } from '../js/phones.js';
 import { trope } from '../js/hebrew.js';
+import { createModel } from '../js/model.js';
 const J = f => JSON.parse(fs.readFileSync(new URL('../data/' + f, import.meta.url)));
 const d = J('reeh.json'), vo = J('reeh.voice.json'), V = ref => d.verses.find(v => v.ref === ref), root = new URL('../', import.meta.url);
 
@@ -56,8 +57,10 @@ test('טעמים: אצל הקורא של ההקלטות רוב המילים מז
   const net = K.tropeNet(J('trope.json')); assert(net.cls.length > 15 && net.nets[0].w1.length === net.mu.length * net.nets[0].b1.length);
 });
 test('המודל שלם ומתחת למגבלת GitHub', () => {
-  const m = JSON.parse(fs.readFileSync(new URL('model/index.json', root)));
-  for (const p of m.parts) { assert.equal(fs.statSync(new URL('model/' + p.name, root)).size, p.size); assert(p.size < 1e8); }
+  for (const dir of ['model/', 'model-fast/']) {
+  const m = JSON.parse(fs.readFileSync(new URL(dir + 'index.json', root)));
+  for (const p of m.parts) { assert.equal(fs.statSync(new URL(dir + p.name, root)).size, p.size); assert(p.size < 1e8); }
+  }
 });
 
 // ---------- קריאה ברצף ----------
@@ -126,4 +129,12 @@ test('מאפיינים במנות זהים לחישוב בבת אחת', () => {
   for (let n = 1700; n < x.length; n += 1700) st.add(x, n, false); st.add(x, x.length, true);
   const b = DSP.assemble(DSP.gatherRaw(st.R, [[0, st.R.frames]])); assert.equal(a.frames, b.frames);
   for (const k of ['pitch', 'mf', 'db']) a[k].forEach((v, i) => assert(Math.abs(v - b[k][i]) < 1e-3, k + i));
+});
+test('מודל: חיבור המנות נותן כל מסגרת פעם אחת בדיוק, בבת אחת ובזרימה', async () => {
+  const ort = { Tensor: class { constructor(t, d) { this.data = d; } }, InferenceSession: { create: async () => ({ outputNames: ['l'], run: async ({ x }) => ({ l: { data: new Float32Array(Math.floor((x.data.length - 80) / 320) * N) } }) }) } };
+  const m = await createModel(ort, [() => 0]);
+  for (let s = 3; s < 80; s += 0.83) {
+    const x = new Float32Array(s * 16000 | 0), want = Math.floor((x.length - 80) / 320), st = m.stream(); assert(Math.abs((await m(x)).T - want) <= 1, 'run ' + s);
+    for (let i = 0; i < x.length; i += 40000) { st.push(x.subarray(i, i + 40000)); if (i % 80000) await st.step(); } assert(Math.abs((await st.end()).T - want) <= 1, 'stream ' + s);
+  }
 });
