@@ -50,12 +50,7 @@ export function applyAttempt(verses, sec, st, words, marks) {
   // פחות ממחצית המילים נבדקו: אין על מה לבסס החלטה
   if (graded.length < marks.length / 2 || !graded.length) return { pct: null, move: null, next: false };
   const pct = graded.filter(Boolean).length / graded.length;
-  us.forEach(({ v, k }, i) => {
-    if (marks[i] === null) return;
-    const w = (words[verses[v].ref] ||= []);
-    w[k] = Math.round(((w[k] || 0) * 0.5 + (marks[i] ? 0.5 : 0)) * 1000) / 1000;
-    for (let q = 0; q < k; q++) w[q] ??= 0;
-  });
+  credit(verses, us, words, marks);
   st.attempts++;
   if (pct >= PASS) {
     st.slump = 0;
@@ -73,6 +68,23 @@ export function applyAttempt(verses, sec, st, words, marks) {
     if (st.level > 0) { st.level--; return { pct, move: 'down', next: false }; }
   }
   return { pct, move: 'stay', next: false };
+}
+
+/** כל מילה שנבדקה מתקרבת לציון החדש שלה. */
+function credit(verses, us, words, marks) {
+  us.forEach(({ v, k }, i) => {
+    if (marks[i] === null) return;
+    const w = (words[verses[v].ref] ||= []);
+    w[k] = Math.round(((w[k] || 0) * 0.5 + (marks[i] ? 0.5 : 0)) * 1000) / 1000;
+    for (let q = 0; q < k; q++) w[q] ??= 0;
+  });
+}
+/** חזרה על כל החלק ברצף: רק ציוני המילים משתנים, לא אורך הקטע ולא המקום בלימוד. */
+export function applyReview(verses, sec, st, words, marks) {
+  const us = unitsOf(verses, chunks(verses, sec.v, LEVELS.length - 1).flat()), graded = marks.filter(x => x !== null);
+  if (!graded.length) return { pct: null, move: null, next: false };
+  credit(verses, us, words, marks); st.reviews = (st.reviews || 0) + 1;
+  return { pct: graded.filter(Boolean).length / graded.length, move: null, next: false };
 }
 
 /** לקטע הבא; בסוף החלק חוזרים לפסוק החלש ביותר. */

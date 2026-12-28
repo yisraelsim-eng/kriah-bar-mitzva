@@ -3,6 +3,7 @@ import { readingOf, wordMarks } from './ctc.js';
 import * as G from './gop.js';
 import { trope, consonants } from './hebrew.js';
 import { tropeVec, tropeMatch } from './trope.js';
+import { compareMelody } from './dsp.js';
 
 // נקודות חשד לכל מילה, על האות, על התנועה ועל ההטעמה: ככל שהציון של gop.js נמוך יותר יש יותר נקודות, והן מצטברות.
 // PTS[k][i] = נקודות לכל יחידה בין KNOT[i] ל-KNOT[i+1]. המשקלות והספים (red לפי רמת ההקפדה, soft = קו כתום)
@@ -57,3 +58,29 @@ export function pronounce(w, t, strict = 'normal') {
 }
 /** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. */
 export const tuneScore = (err, tr, t) => { const x = tr ? Math.min(3, tr.s - Math.min(0, t?.tr ?? 0)) : null; return err == null ? (x == null ? null : 2.7 - 0.7 * x) : x == null ? err * 1.36 + 1.5 : err * 1.36 - 0.7 * x; };
+
+/**
+ * בדיקת קטע אחד. S: features של התלמיד; em: {e, T} מהמודל או null; t: של המורה, או null: {ft, marks, desc}, או {mel, desc} כשהמנגינה כבר הושוותה.
+ * words: לכל מילה המנגינה והזמנים; pron: ההגייה (null בלי מודל, או כשרוב המילים לא נשמעו, ואז deaf).
+ */
+export function judge(S, em, { units, t, net, haf, strict = 'normal', strictP = 'normal' }) {
+  const out = { voiced: S.voiced, peak: S.peak, words: null, pron: null };
+  if (S.voiced < 0.3) return out;
+  if (t) Object.assign(out, t.mel ? { words: t.mel } : compareMelody(t.ft, S, t.marks, strict));
+  let h = em && hear(units, em.e, em.T, S, net, haf);
+  // כשרוב המילים לא נשמעו עדיף לומר "לא שמעתי" מאשר לצבוע הכול באדום
+  if (h && h.heard < 0.5) { out.deaf = true; h = null; }
+  if (h) out.pron = h.words.map((w, i) => ({ c: w.c, v: w.v, st: w.st, ...pronounce(w, t?.desc?.[i], strictP) }));
+  if (!out.words && !h) return out;
+  out.words = units.map((u, i) => {
+    const w = out.words?.[i] || { ok: null, err: null, t0: null, t1: null, skipped: false }, r = { ...w };
+    if (h) {
+      // המודל יודע טוב יותר מההשוואה למורה איפה כל מילה מתחילה
+      r.t0 = h.marks[i]; r.t1 = h.marks[i + 1]; r.trope = h.words[i].tr; r.skipped = h.words[i].lp < LIM.heard && w.skipped;
+    }
+    r.score = tuneScore(w.err, r.trope, t?.desc?.[i]);
+    if (r.score !== null && !r.skipped) r.ok = r.score <= LIM.tune[strict] && !(w.flat && r.score > LIM.tune[strict] / 2);
+    return r;
+  });
+  return out;
+}

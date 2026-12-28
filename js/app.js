@@ -5,6 +5,7 @@ import * as A from './audio.js';
 import * as SP from './speech.js';
 import { RATE, FPS } from './dsp.js';
 import * as M from './model.js';
+import { game } from './game.js';
 import { showSyl, CONS_NAME } from './check.js';
 
 const set = S.settings, $ = q => document.querySelector(q);
@@ -44,8 +45,8 @@ function ask(title, body, buttons) {
 }
 let wid = 0; const wait = new Map();
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-worker.onmessage = ({ data }) => { const w = wait.get(data.id); wait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.r); };
-const analyze = m => new Promise((ok, no) => { m.id = ++wid; m.havara = set.havara; wait.set(m.id, { ok, no }); worker.postMessage(m); });
+worker.onmessage = ({ data }) => { const w = wait.get(data.id); if (data.prog) return w?.prog?.(data.prog); wait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.r); };
+const analyze = (m, prog) => new Promise((ok, no) => { m.id = ++wid; m.havara = set.havara; wait.set(m.id, { ok, no, prog }); worker.postMessage(m); });
 
 const sec = () => D.sections.find(s => s.id === secId);
 const state = () => (P.sections[secId] ||= L.newState(sec()));
@@ -91,9 +92,17 @@ async function teacherChunk(chunk) {
 
 // ---------- מסך הלימוד ----------
 let V = null; // {chunk, units, before, result, sel, student, busy}
-let helpHeld = false;
+let helpHeld = false, mode = set.mode; // mode משתנה גם זמנית, למשל כשעוברים לתרגל טעות
+const REV = new Map(); // חזרה ברצף שנבדקה נשארת פתוחה כשעוברים בין מסכים
+const allOf = s => D.verses.slice(s.v[0], s.v[1] + 1).map((v, i) => [s.v[0] + i, 0, v.units.length - 1]);
 function resetView() {
+  if (V) V.listen = null;
   A.stopPlay();
+  if (mode === 'review') {
+    const chunk = allOf(sec());
+    V = REV.get(secId) || { review: true, chunk, units: L.unitsOf(D.verses, chunk), result: null, sel: null, student: null, msg: null, rec: null, busy: false };
+    return;
+  }
   const c = L.currentChunk(D.verses, sec(), state());
   V = { ...c, units: L.unitsOf(D.verses, c.chunk), level: state().level, result: null, sel: null, student: null, msg: null, rec: null, busy: false };
 }
@@ -106,7 +115,10 @@ function sidebar(pick) {
     return el('li', {}, btn([el('b', {}, s.name), el('span', {}, m + '%'), el('i', { style: `--p:${m}%`, 'aria-hidden': 'true' })], () => pick(s.id), { 'aria-current': s.id === secId ? 'true' : null, title: s.ref }));
   })));
 }
-function goSection(id) { secId = id; P.last = id; saveP(); resetView(); renderLearn(); }
+const setMode = (m, keep = true) => { if (V?.rec || V?.busy) return; mode = m; if (keep) setS({ mode: m }); resetView(); renderLearn(); };
+function goSection(id) {
+  if (V?.rec || V?.busy) return;
+  secId = id; P.last = id; saveP(); resetView(); renderLearn(); }
 
 const wordEl = (v, k, txt) => el('span.w' + (inChunk(v, k) ? '' : '.dim'), { 'data-u': uid(v, k) }, txt);
 let wordMap; // פסוק -> [מילה בספר -> יחידה]
@@ -171,7 +183,8 @@ function renderLearn() {
   text.addEventListener('click', e => { const u = e.target.closest('[data-u]'); if (u) clickWord(...u.dataset.u.split('-').map(Number)); });
   const scroller = el('div.scroller', {}, el('div.klaf', {}, text));
   main.replaceChildren(sidebar(goSection), el('section.learn', { 'aria-label': 'לימוד ' + s.name },
-    el('div.bar', {}, el('h2', {}, s.name), el('span.muted', {}, s.ref), el('span.sp'),
+    el('div.bar', {}, el('h2', {}, s.name), el('span.muted', {}, s.ref),
+      el('span.seg.mode', {}, btn('חזרה ברצף', () => setMode('review'), { 'aria-pressed': String(mode === 'review') }), btn('קטע קטע', () => setMode('chunk'), { 'aria-pressed': String(mode !== 'review') })), el('span.sp'),
       sized && el('span.seg', {}, btn('א−', () => resize(-4), { 'aria-label': 'כתב קטן יותר' }), btn('א+', () => resize(4), { 'aria-label': 'כתב גדול יותר' })),
       btn('תצוגה', () => { more.view = !more.view; renderLearn(); }, { 'aria-expanded': String(more.view) }),
       more.view && el('div.more', {}, el('span', {}, 'איך להציג את הטקסט:'),
@@ -180,7 +193,7 @@ function renderLearn() {
     scroller, el('div.dock', { id: 'dock' })));
   if (text.classList.contains('lines')) fitLines(text);
   renderDock(); paint();
-  main.querySelector('.w:not(.dim)')?.scrollIntoView({ block: 'center' });
+  if (V.sel != null) showWord(V.sel); else if (V.review) scroller.scrollTop = 0; else main.querySelector('.w:not(.dim)')?.scrollIntoView({ block: 'center' });
 }
 const resize = d => { setS({ size: Math.max(28, Math.min(88, set.size + d)) }); renderLearn(); };
 
@@ -193,13 +206,21 @@ function paint() {
     });
   });
 }
-function highlight(marks) {
+const wordOf = i => main.querySelector(`.scroller [data-u="${uid(V.units[i].v, V.units[i].k)}"]`);
+/** גולל אל המילה אם היא לא באמצע המסך. */
+function showWord(i) {
+  const e = wordOf(i), s = main.querySelector('.scroller'); if (!e) return;
+  const a = e.getBoundingClientRect(), b = s.getBoundingClientRect();
+  if (a.top < b.top + b.height * 0.1 || a.bottom > b.bottom - b.height * 0.25) e.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function highlight(marks, off = 0) {
   let last = -1;
   return t => {
     const i = marks ? marks.findLastIndex(m => m <= t + 0.02) : -1;
     if (i === last) return; last = i;
     main.querySelectorAll('.w.now').forEach(e => e.classList.remove('now'));
-    const u = V.units[i]; if (u) main.querySelectorAll(`[data-u="${uid(u.v, u.k)}"]`).forEach(e => e.classList.add('now'));
+    const u = i < 0 ? null : V.units[i + off]; if (u && V.review) showWord(i + off);
+    if (u) main.querySelectorAll(`[data-u="${uid(u.v, u.k)}"]`).forEach(e => e.classList.add('now'));
   };
 }
 const clearNow = () => main.querySelectorAll('.w.now').forEach(e => e.classList.remove('now'));
@@ -212,9 +233,28 @@ function clickWord(v, k) {
   renderDock(); paint();
 }
 
+/** השמעת העליה מהמילה from והלאה, פסוק אחרי פסוק. */
+async function playFrom(from = 0) {
+  if (V.rec || V.busy) return;
+  if (V.listen || A.isPlaying()) { V.listen = null; A.stopPlay(); renderDock(); return; }
+  const me = V, tok = me.listen = {}, { v: v0, k: k0 } = me.units[from]; let off = from;
+  const part = (v, a) => teacherChunk([[v, a, D.verses[v].units.length - 1]]).catch(() => null);
+  renderDock();
+  let nextT = part(v0, k0);
+  for (let v = v0; v <= sec().v[1]; v++) {
+    const t = await nextT; if (me !== V || me.listen !== tok) return;
+    nextT = v < sec().v[1] ? part(v + 1, 0) : null;
+    if (t && !await A.play(t.pcm, t.rate, { speed: set.speed, onTime: highlight(t.marks, off) })) break;
+    off += D.verses[v].units.length - (v === v0 ? k0 : 0);
+  }
+  if (me !== V || (me.listen !== tok && me.listen)) return;
+  me.listen = null; clearNow(); if (!me.rec) renderDock();
+}
 async function playTeacher(only) {
   if (V.rec || V.busy) return;
-  if (A.isPlaying()) { A.stopPlay(); return; }
+  if (V.review && only == null) return playFrom();
+  if (A.isPlaying()) { V.listen = null; A.stopPlay(); return; }
+  if (V.review) { const me = V, { v, k } = V.units[only], t = await teacherChunk([[v, k, k]]); if (t && me === V && !V.rec) { await A.play(t.pcm, t.rate, { speed: set.speed }); if (me === V && !V.rec) renderDock(); } return; }
   const me = V, t = await teacherChunk(V.chunk);
   if (!t || me !== V) return;
   const [s, e] = only == null ? [0, t.dur] : [t.marks[only], t.marks[only + 1]];
@@ -236,12 +276,13 @@ async function playStudent(only) {
 }
 
 async function welcome() {
-  if (set.seen) return;
-  await ask('ברוכים הבאים', [
-    el('ol.steps', {}, el('li', {}, 'לוחצים "לשמוע" ומקשיבים לקטע המודגש.'), el('li', {}, 'לוחצים "לקרוא", קוראים בקול, ולוחצים "סיימתי".'), el('li', {}, 'רואים מה יצא: ירוק נכון, אדום לתקן.')),
-    'האתר זוכר איפה עצרתם, ובכל רגע יש כפתור כחול גדול שאומר מה עושים עכשיו.',
-  ], [['מתחילים', true, 'main big']]);
-  setS({ seen: true });
+  if (set.seen && (set.asr !== null || set.told)) return;
+  const r =   await ask(set.seen ? 'צריך להוריד את הבודק' : 'ברוכים הבאים', [
+    el('ol.steps', {}, el('li', {}, 'בוחרים עליה. אפשר קודם לשמוע אותה.'), el('li', {}, 'לוחצים "לקרוא", קוראים את כל העליה ברצף, ולוחצים "סיימתי".'), el('li', {}, 'רואים איפה היו טעויות, ושומעים איך צריך.')),
+    set.asr === null && el('p.need', {}, el('b', {}, 'כדי לבדוק את הקריאה צריך להוריד קובץ אחד גדול, כ-200 מגה-בייט. '), 'זה קורה פעם אחת במכשיר הזה, ועדיף ברשת Wi-Fi. בינתיים אפשר להקשיב. הקול של הקורא נשאר במכשיר ולא נשלח לאף אחד.'),
+  ].filter(Boolean), set.asr === null ? [['להוריד ולהתחיל', 'local', 'main big'], ['אחר כך', false, 'big']] : [['מתחילים', true, 'main big']]);
+  setS({ seen: true, told: true });
+  if (r === 'local') { setAsr('local'); if (V?.review) renderDock(); }
 }
 
 async function asrConsent() {
@@ -267,7 +308,7 @@ function mlText() {
   if (ML.state === 'err') return [el('span', {}, 'הבדיקה המלאה לא פועלת: ' + ML.e + '.'), btn('לנסות שוב', startModel)];
   return [];
 }
-const mlSet = o => { Object.assign(ML, o); mlShow(); };
+const mlSet = o => { const s = ML.state; Object.assign(ML, o); mlShow(); if (s !== ML.state && V?.review && !V.rec && !V.busy) renderDock(); };
 function setAsr(v) { setS({ asr: v }); if (v === 'local') startModel(); else mlShow(); }
 async function startModel() {
   if (['down', 'reload', 'load', 'ready', 'work'].includes(ML.state)) return;
@@ -278,7 +319,7 @@ async function startModel() {
     // כדי לחשב בכמה ליבות צריך טעינה אחת מחדש של הדף
     if (!crossOriginIsolated && navigator.serviceWorker && !sessionStorage.getItem('kriah:iso')) {
       await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; sessionStorage.setItem('kriah:iso', '1');
-      const idle = () => !V?.rec && !V?.busy && !V?.result && !TT?.rec && !TT?.busy && !TT?.marking && !A.isPlaying() && !$('#dlg').open;
+      const idle = () => !V?.rec && !V?.busy && !V?.listen && !V?.result && !TT?.rec && !TT?.busy && !TT?.marking && !A.isPlaying() && !$('#dlg').open;
       let go = false; ML.go = () => { go = true; };
       if (!idle()) mlSet({ state: 'reload' });
       while (!idle() && !go) await new Promise(r => setTimeout(r, 300));
@@ -314,33 +355,92 @@ async function describeOne(v) {
 }
 async function toggleRecord() {
   if (V.busy) return;
-  if (V.rec) return finishRecord();
+  if (V.rec) return V.review ? finishReview() : finishRecord();
+  if (V.review) return startReview();
   if (V.result) retry();
   A.stopPlay();
   const me = V;
   me.busy = true;
   try {
     await asrConsent();
-    const m = await A.record(p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; });
+    const live = mlReady(), m = await A.record(meter, live ? tap() : null);
     if (me !== V) { m.stop(); return; }
-    V.rec = { m, asr: set.asr === 'web' ? SP.listen(m.track) : null };
+    V.rec = { m, live, asr: set.asr === 'web' ? SP.listen(m.track) : null };
     V.msg = null; V.sel = null;
   } catch (e) { me.msg = { err: e.message }; }
   me.busy = false; renderDock(); paint();
 }
-async function finishRecord() {
-  const me = V, { m, asr } = V.rec;
-  V.rec = null; V.busy = true; renderDock();
+const meter = p => { const b = $('#meter'); if (b) b.style.width = Math.min(100, p * 130) + '%'; };
+/** שולח את הקול לבדיקה תוך כדי הקריאה. */
+const tap = () => { let on = false; return (pcm, rate) => { if (!on) { on = true; worker.postMessage({ type: 'begin', rate }); } worker.postMessage({ type: 'feed', pcm }, [pcm.buffer]); }; };
+/** אם המחשב היה עמוס וחלק מהקול לא הגיע לבדיקה, בודקים מההקלטה עצמה. */
+const lost = ({ took, tapped }) => Math.abs(took - tapped) > 0.5 + took * 0.01;
+// ---------- המתנה לבדיקה ----------
+const LONG = 10; // שניות. כשצפויה המתנה ארוכה יותר מופיע משחק קטן
+function onProgress(me) {
+  me.p = 0; me.wait = null; me.asked = Date.now(); let end = 0;
+  const show = v => { me.p = Math.max(me.p, v); const e = $('#rvp'); if (e) e.value = me.p; };
+  // בין הדיווחים הסרגל מתקדם לפי ההערכה, כדי שיהיה ברור שמשהו קורה
+  const tick = setInterval(() => { if (!me.busy) clearInterval(tick); else if (end) show(0.95 * Math.min(1, (Date.now() - me.asked) / end)); }, 200);
+  return ({ p, eta }) => {
+    if (eta) end = (Date.now() - me.asked) + eta * 1000;
+    show(p);
+    // ההערכה הראשונה לפי מהירות המכשיר; אם היא הייתה אופטימית, מתקנים לפי הקצב בפועל
+    const el = (Date.now() - me.asked) / 1000, rest = eta ?? (p > 0.05 ? el * (1 - p) / p : 0);
+    if (!me.wait && rest > LONG && me === V && me.busy) { me.wait = game(D.verses.flatMap(v => v.units)); renderDock(); }
+  };
+}
+const waiting = text => [el('div.row', {}, el('p.msg', {}, text), V.p != null && el('progress', { id: 'rvp', max: 1, value: V.p })), V.wait].filter(Boolean);
+let lock = null; // שהמסך לא יכבה באמצע עליה
+async function startReview() {
+  if (V.result) return retry();
+  if (!mlReady()) return;
+  V.listen = null; A.stopPlay(); clearNow();
+  const me = V; me.busy = true;
   try {
-    const [{ blob }, heard] = await Promise.all([m.stop(), asr?.stop()]);
-    const st = me.student = await A.decode(blob), t = await teacherChunk(me.chunk);
+    const m = await A.record(meter, tap());
+    if (me !== V) { m.stop(); return; }
+    me.rec = { m, at: Date.now() }; me.msg = null; me.sel = null; me.student = null;
+    navigator.wakeLock?.request('screen').then(l => { if (me.rec) lock = l; else l.release(); }, () => {});
+    me.rec.tick = setInterval(() => { const c = $('#clock'); if (c) c.textContent = clock((Date.now() - me.rec.at) / 1000); }, 500);
+  } catch (e) { me.msg = { err: e.message }; }
+  me.busy = false; if (me === V) { renderDock(); paint(); if (me.rec) main.querySelector('.scroller').scrollTop = 0; }
+}
+const clock = s => `${s / 60 | 0}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function dropRec(me) { clearInterval(me.rec?.tick); lock?.release(); lock = null; document.body.classList.remove('reading'); }
+async function finishReview() {
+  const me = V, { m } = me.rec; dropRec(me); me.rec = null; me.busy = true; me.p = 0; me.wait = null; renderDock();
+  try {
+    const o = await m.stop(), verses = [], skip = [];
+    for (const [v] of me.chunk) {
+      const src = voiceFor([[v]]), t = src && await teacher(v, src).catch(() => null), vs = D.verses[v];
+      verses.push({ units: vs.units, haf: kindOf(v) === 'haftara', t: t && { low: t.low, marks: t.marks, desc: t.desc } });
+      vs.units.forEach((_, k) => skip.push(src === 'site' && !!VOICE.notes?.[vs.ref]?.skip?.includes(k)));
+    }
+    const x = lost(o) ? (await A.decode(o.blob)).low : null;
+    const r = await analyze({ type: 'review', verses, x, strict: set.strict, strictP: set.strictP }, onProgress(me));
+    me.student = { pcm: r.pcm, rate: RATE, dur: r.pcm.length / RATE };
+    if (r.voiced < 0.3 && r.read < 3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
+    else if (r.read < 3) me.msg = { err: `לא זוהו כאן מילים מתוך ${sec().name}. כדאי לוודא שנבחרה העליה הנכונה.` };
+    else { if (me === V) { grade(r, null, { skip }); REV.set(secId, me); } }
+  } catch (e) { me.msg = { err: 'הבדיקה נכשלה: ' + e.message + '. אפשר לנסות שוב.' }; }
+  me.busy = false; me.wait = me.p = null;
+  if (me === V) { renderDock(); paint(); refreshSide(); const b = errorsOf()[0]; if (b) showWord(b.i); }
+}
+async function finishRecord() {
+  const me = V, { m, asr, live } = V.rec;
+  V.rec = null; V.busy = true; V.p = V.wait = null; renderDock();
+  try {
+    const [o, heard] = await Promise.all([m.stop(), asr?.stop()]), on = live && !lost(o);
+    const st = on ? null : await A.decode(o.blob), t = await teacherChunk(me.chunk);
     if (t?.src === 'site') t.skip = me.units.map(({ v, k }) => !!VOICE.notes?.[D.verses[v].ref]?.skip?.includes(k));
-    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, strictP: set.strictP, useModel: mlReady() });
+    const cmp = await analyze({ type: 'check', s: st?.low, live: on, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, strictP: set.strictP, useModel: mlReady() }, onProgress(me));
+    me.student = st || { pcm: cmp.pcm, rate: RATE, dur: cmp.pcm.length / RATE };
     if (me !== V) return;
     if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
     else grade(cmp, heard, t);
   } catch (e) { me.msg = { err: 'הבדיקה נכשלה: ' + e.message + '. אפשר לנסות שוב.' }; }
-  me.busy = false;
+  me.busy = false; me.wait = me.p = null;
   if (me === V) { renderDock(); paint(); refreshSide(); }
 }
 
@@ -372,7 +472,7 @@ function apply() {
   Object.assign(state(), structuredClone(V.before.st)); P.words = structuredClone(V.before.words);
   const st = state();
   // הקטע המוצג הוא הקובע, גם אם אורך הקטע השתנה בניסיון הקודם
-  V.outcome = L.applyAttempt(D.verses, sec(), st, P.words, V.result.marks);
+  V.outcome = V.review ? L.applyReview(D.verses, sec(), st, P.words, V.result.marks) : L.applyAttempt(D.verses, sec(), st, P.words, V.result.marks);
   if (V.outcome.pct !== null) st.at = Date.now();
   saveP();
 }
@@ -382,6 +482,7 @@ function refreshSide() { main.querySelector('.side')?.replaceWith(sidebar(goSect
 
 /** אותו קטע שוב (גם אם הרמה כבר עלתה), או לפי ההמלצה. */
 function retry() {
+  if (V.review) { REV.delete(secId); resetView(); renderLearn(); return; }
   const st = state(), { chunk, level } = V, o = V.outcome;
   // כשהמערכת קיצרה את הקטע, "שוב" פירושו הקטע הקצר
   if (o?.move !== 'down') { st.pos = [chunk[0][0], chunk[0][1]]; st.level = level; saveP(); }
@@ -403,12 +504,73 @@ function changeLevel(d) {
   st.pos = [V.chunk[0][0], V.chunk[0][1]]; st.level = Math.max(0, Math.min(L.LEVELS.length - 1, V.level + d)); st.streak = 0; saveP(); resetView(); renderLearn();
 }
 
+// ---------- חזרה ברצף ----------
+/** המקומות לתיקון לפי הסדר. דילוג על כמה מילים רצופות הוא מקום אחד. */
+function errorsOf() {
+  const R = V.result, out = []; if (!R) return out;
+  for (let i = 0; i < R.marks.length; i++) {
+    if (R.marks[i] !== false) continue;
+    let j = i; while (R.parts[i].why === 'skipped' && R.parts[j + 1]?.why === 'skipped' && R.marks[j + 1] === false) j++;
+    out.push({ i, j, v: V.units[i].v }); i = j;
+  }
+  return out;
+}
+function pickWord(i) { V.sel = i; renderDock(); paint(); showWord(i); playTeacher(i); }
+function nextError() { const E = errorsOf(); if (E.length) pickWord((E.find(e => V.sel == null || e.i > V.sel) || E[0]).i); }
+function practice(v) { const st = state(); st.pos = [v, 0]; saveP(); setMode('chunk', false); }
+function reviewView(R) {
+  const E = errorsOf(), ok = R.marks.filter(x => x === true).length, n = ok + R.marks.filter(x => x === false).length, out = [];
+  if (!n) return [el('p.msg', {}, 'הקריאה הוקלטה, אבל לא היה אפשר לבדוק אותה. כדאי לקרוא קרוב למיקרופון ובמקום שקט.')];
+  const count = (why, f = () => true) => R.parts.filter((p, i) => p.fixed == null && f(p, i) && (why ? p.why === why : p.sus)).length, unread = count('unread'), sus = count(null, (p, i) => R.marks[i] === true), unk = R.marks.filter((m, i) => m === null && R.parts[i].why !== 'unread').length;
+  const head = E.length ? (E.length === 1 ? 'מקום אחד לתיקון.' : `${E.length} מקומות לתיקון.`) : 'לא נמצאו טעויות.';
+  out.push(el('p.msg', {}, el('b', {}, head + ' '), `${ok} מתוך ${n} מילים נכונות.`));
+  if (V.sel != null) { const v = V.units[V.sel].v, d = detail(V.sel, !!voiceFor([[v]])); if (R.marks[V.sel] === false) d.append(btn('לתרגל את הפסוק', () => practice(v), { cls: 'small' })); out.push(d); }
+  const notes = [unread && `${unread} מילים בהתחלה או בסוף לא נקראו, ולכן לא נבדקו.`, sus && `${sus} מילים בקו כתום: ייתכן שיש טעות. לחיצה על המילה אומרת מה לבדוק.`, unk && `${unk} מילים באפור לא נשמעו ברור.`].filter(Boolean);
+  if (notes.length) out.push(el('p.muted', {}, notes.join(' ')));
+  if (E.length) {
+    const by = new Map(); for (const e of E) by.set(e.v, [...(by.get(e.v) || []), e]);
+    out.push(el('div.errs' + (V.sel != null ? '.open' : ''), { role: 'list', 'aria-label': 'מקומות לתיקון' }, [...by].map(([v, es]) => el('div.row', { role: 'listitem' }, el('span.vn2', {}, D.verses[v].he.split(', ')[1]),
+      es.map(({ i, j }) => btn(j > i ? `דילוג: ${V.units[i].u.p} … ${V.units[j].u.p}` : V.units[i].u.p, () => pickWord(i), { cls: 'fixw', 'aria-pressed': String(V.sel === i) })), btn('לתרגל את הפסוק', () => practice(v), { cls: 'quiet' })))));
+  }
+  say(head);
+  return out;
+}
+function renderReview(dock) {
+  const R = V.result, idle = !V.rec && !V.busy, playing = !!V.listen || A.isPlaying(), hasT = V.chunk.some(([v]) => voiceFor([[v]])), ready = mlReady(), s = sec(), whole = s.kind === 'haftara' ? 'כל ההפטרה' : s.id === 'M' ? 'כל המפטיר' : 'כל העליה', kids = [], E = R ? errorsOf() : [];
+  document.body.classList.toggle('reading', !!V.rec);
+  const sel = V.sel != null && idle && !R;
+  if (V.busy) kids.push(...waiting(V.p != null ? 'רגע, בודק את כל הקריאה…' : 'רגע…'));
+  else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, `קוראים את ${whole} ברצף. אם טועים, ממשיכים. בסיום לוחצים "סיימתי".`), el('span.meter', {}, el('i', { id: 'meter' })), el('span.clock', { id: 'clock' }, clock((Date.now() - V.rec.at) / 1000))));
+  else if (V.msg?.err) kids.push(el('p.msg.err', { role: 'alert' }, V.msg.err));
+  else if (R) kids.push(...reviewView(R));
+  else if (set.asr !== 'local') kids.push(el('p.msg', {}, 'כדי לבדוק קריאה ברצף צריך להוריד את הבודק, כ-200 מגה-בייט, פעם אחת. בלי זה אפשר להקשיב, או ללמוד קטע קטע.'));
+  else if (ML.state === 'err') kids.push(el('p.msg', {}, 'הבודק לא פועל במכשיר הזה כרגע. אפשר להקשיב, או ללמוד קטע קטע עם בדיקת מנגינה.'));
+  else if (!ready) kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : 'הבודק עוד לא מוכן, ההתקדמות מופיעה למעלה. בינתיים אפשר להקשיב.'));
+  else kids.push(el('p.msg', {}, playing ? 'מקשיבים ועוקבים אחרי המילים.' : `קוראים את ${whole} ברצף, ובסוף רואים איפה היו טעויות.`));
+  if (sel) kids.push(detail(V.sel, !!voiceFor([[V.units[V.sel].v]])));
+  if (V.sel != null && idle) { const v = V.units[V.sel].v, n = voiceFor([[v]]) === 'site' && VOICE.notes?.[D.verses[v].ref]; if (n) kids.push(el('p.muted', {}, n.text)); }
+
+  const now = V.rec || V.busy ? 'rec' : R ? (E.length ? 'next' : 'on') : set.asr !== 'local' ? 'get' : ready ? 'read' : 'listen', cls = (k, c = '') => (now === k ? 'main big' : 'big') + c;
+  const listen = idle && hasT && btn(playing ? 'עצור' : V.sel != null ? 'לשמוע מכאן' : `לשמוע את ${whole}`, () => playFrom(playing || V.sel == null ? 0 : V.sel), { cls: cls('listen'), key: R ? null : 'Enter' });
+  const at = D.sections.indexOf(s), nx = D.sections[at + 1];
+  kids.push(el('div.row.acts', {},
+    V.rec ? btn('סיימתי', toggleRecord, { cls: 'main big rec on', key: 'רווח' }) : V.busy ? null
+      : R ? [E.length ? btn(V.sel == null ? 'לטעות הראשונה' : 'לטעות הבאה', nextError, { cls: cls('next'), key: 'Enter' }) : nx && btn('ל' + nx.name, () => goSection(nx.id), { cls: cls('on') }), btn('לקרוא שוב', retry, { cls: 'big' })]
+      : set.asr !== 'local' ? btn('להוריד את הבודק', () => { setAsr('local'); renderDock(); }, { cls: cls('get') })
+      : btn('לקרוא', toggleRecord, { cls: cls('read', ' rec'), key: 'רווח', disabled: !ready }),
+    listen, idle && V.student && !playing && btn('לשמוע אותי', () => playStudent(), { cls: 'big' }), el('span.sp'),
+    idle && el('label', {}, el('span.sr', {}, 'מהירות ההשמעה'), el('select', { onchange: e => setS({ speed: +e.target.value }) }, SPEEDS.map(([v, l]) => el('option', { value: String(v), selected: set.speed === v }, l))))));
+  dock.replaceChildren(...kids); dock.parentElement.classList.toggle('has-result', !!R || !!V.rec);
+}
+const SPEEDS = [[0.7, 'השמעה איטית מאוד'], [0.85, 'השמעה איטית'], [1, 'השמעה רגילה']];
+
 function renderDock() {
   const dock = $('#dock'); if (!dock) return;
+  if (V.review) return renderReview(dock);
   const src = voiceFor(V.chunk), hasT = !!src, R = V.result, playing = A.isPlaying(), kids = [];
   if ((set.show === 'scroll' && set.help) || (set.show !== 'pointed' && helpHeld)) kids.push(el('div.helper', {}, V.units.flatMap(({ u, v, k }) => [el('span.w', { 'data-u': uid(v, k) }, u.p + (u.paseq ? ' ׀' : '')), ' '])));
 
-  if (V.busy) kids.push(el('p.msg', {}, V.student || !V.rec ? 'רגע, בודק…' : ''));
+  if (V.busy) kids.push(...waiting('רגע, בודק…'));
   else if (V.rec) kids.push(el('div.row', {}, el('p.msg', {}, 'עכשיו קוראים. בסיום לוחצים שוב.'), el('span.meter', {}, el('i', { id: 'meter' }))));
   else if (V.msg?.err) kids.push(el('p.msg.err', { role: 'alert' }, V.msg.err));
   else if (R) kids.push(...resultView(R));
@@ -435,7 +597,7 @@ function renderDock() {
     btn('לקטע החלש ביותר', weakest),
     btn('קטעים קצרים יותר', () => changeLevel(-1), { disabled: V.level === 0 }),
     btn('קטעים ארוכים יותר', () => changeLevel(1), { disabled: V.level === L.LEVELS.length - 1 }),
-    el('label', {}, el('span.sr', {}, 'מהירות ההשמעה'), el('select', { onchange: e => setS({ speed: +e.target.value }) }, [[0.7, 'השמעה איטית מאוד'], [0.85, 'השמעה איטית'], [1, 'השמעה רגילה']].map(([v, l]) => el('option', { value: String(v), selected: set.speed === v }, l)))),
+    el('label', {}, el('span.sr', {}, 'מהירות ההשמעה'), el('select', { onchange: e => setS({ speed: +e.target.value }) }, SPEEDS.map(([v, l]) => el('option', { value: String(v), selected: set.speed === v }, l)))),
     R?.line && btn('קו המנגינה', () => { V.showLine = !V.showLine; renderDock(); }, { 'aria-pressed': String(!!V.showLine) }),
     el('span.muted', {}, `קטע ${V.index + 1} מתוך ${V.count} · אורך: ${L.LEVELS[V.level].name}`),
     set.show === 'auto' && chunkStage() > 0 && btn('להציץ בניקוד ובטעמים', () => { helpHeld = !helpHeld; renderDock(); paint(); }, { 'aria-pressed': String(helpHeld) })));
@@ -470,7 +632,7 @@ function detail(i, hasT) {
   const { u } = V.units[i], R = V.result, r = R?.parts[i], lines = [];
   if (r) {
     if (r.fixed != null) lines.push(r.fixed ? 'סומן ידנית כנכון.' : 'סומן ידנית כטעות.');
-    else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה בקריאה.');
+    else if (r.why === 'skipped') lines.push('נראה שהמילה הזאת נשמטה, או שנקראה מילה אחרת במקומה.');
     else {
       const c = R.local ? R.pron[i] : null, w = R.mel?.[i], named = w?.trope && w.trope.s < -1 && w.trope.best;
       if (r.sus) lines.push('רק חשד, המילה נחשבת נכונה. כדאי להקשיב ולהשוות.');
@@ -482,6 +644,7 @@ function detail(i, hasT) {
       if (r.why === 'teacher') lines.push('הגייה: לא נבדקה, כי הבדיקה לא מזהה את המילה הזאת גם אצל המורה.');
       if (r.m === true) lines.push('המנגינה קרובה למורה.');
       if (r.m === false && w) lines.push(`מנגינה: רחוקה מהמורה בכ-${w.err.toFixed(1)} חצאי טונים בממוצע.` + (named ? ` היא דומה יותר ל${named} מאשר ל${H.trope(u).name}.` : ''));
+      if (r.why === 'unread') lines.push('לכאן הקריאה לא הגיעה.');
       if (r.why === 'unheard') lines.push('הגייה: המילה לא נשמעה ברור ולא נבדקה.');
       if (r.p === null && r.m === null && !lines.length) lines.push('המילה לא נבדקה.');
     }
@@ -632,7 +795,7 @@ const fileIn = el('input', { type: 'file', accept: '.json,application/json', onc
 
 // ---------- התקדמות ----------
 function renderProgress() {
-  const open = (id, v) => { secId = id; if (v != null) state().pos = [v, 0]; P.last = id; saveP(); V = null; location.hash = '#learn'; };
+  const open = (id, v) => { mode = 'chunk'; secId = id; if (v != null) state().pos = [v, 0]; P.last = id; saveP(); V = null; location.hash = '#learn'; };
   main.replaceChildren(el('section.page', {}, el('h2', {}, 'התקדמות'),
     el('p', { style: 'margin-bottom:16px' }, 'כל ריבוע הוא פסוק, וככל שהוא כהה יותר הוא מוכר יותר. לחיצה פותחת את הפסוק ללימוד.'),
     el('table', {}, el('thead', {}, el('tr', {}, ['', 'ידיעה', 'פסוקים', 'אורך קטע', 'תרגול אחרון'].map(h => el('th', {}, h)))),
@@ -640,7 +803,7 @@ function renderProgress() {
         const st = P.sections[s.id], m = L.sectionMastery(D.verses, s, P.words);
         return el('tr', {}, el('td', {}, el('b', {}, s.name), el('div.muted', {}, s.ref)), el('td', {}, Math.round(m * 100) + '%'),
           el('td', {}, el('div.cells', {}, D.verses.slice(s.v[0], s.v[1] + 1).map((v, i) => { const x = Math.round(L.verseMastery(v, P.words) * 100); return btn('', () => open(s.id, s.v[0] + i), { style: `--p:${x}%`, title: `${v.he}: ${x}%`, 'aria-label': `${v.he}: ${x}%` }); }))),
-          el('td', {}, st?.attempts ? L.LEVELS[st.level].name : 'עוד לא התחיל'), el('td', {}, st?.at ? new Date(st.at).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) : ''));
+          el('td', {}, st?.attempts ? L.LEVELS[st.level].name : st?.reviews ? 'חזרה ברצף' : 'עוד לא התחיל'), el('td', {}, st?.at ? new Date(st.at).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' }) : ''));
       }))),
     el('p.muted', { style: 'margin-top:14px' }, 'פסוקי המפטיר הם סוף השביעי, ולכן הם מתקדמים יחד. ההתקדמות נשמרת רק בדפדפן ובמחשב הזה.')));
 }
@@ -663,7 +826,7 @@ async function renderSettings() {
     el('div.field', {}, el('b', {}, 'להתחיל להקליט לבד אחרי שהמורה מסיים'), el('div', {}, pick('auto', [[true, 'כן'], [false, 'לא']]))),
     el('div.field', {}, el('b', {}, 'מיקרופון'), el('select', { onchange: e => { setS({ mic: e.target.value }); A.closeMic(); } }, el('option', { value: '' }, 'ברירת המחדל של המחשב'), mics.map((d, i) => el('option', { value: d.deviceId, selected: set.mic === d.deviceId }, d.label || 'מיקרופון ' + (i + 1)))), el('small', {}, 'אוזניות עם מיקרופון משפרות את הבדיקה.')),
     el('div.field', {}, el('b', {}, 'כמה אפשר לסמוך על הבדיקה'), el('p', {}, el('a', { href: 'reliability.html' }, 'מסמך קצר על מה שהבדיקה יודעת ומה לא'))),
-    el('div.field', {}, el('b', {}, 'התחלה מחדש'), el('div', {}, btn('לאפס את ההתקדמות', async () => { if (await ask('לאפס את כל ההתקדמות?', 'הציונים ואורכי הקטעים בכל העליות יימחקו. ההקלטות יישארו.', [['לאפס', true, 'main'], ['ביטול', false]])) { P = { sections: {}, words: {}, last: null }; saveP(); V = null; renderSettings(); } }))),
+    el('div.field', {}, el('b', {}, 'התחלה מחדש'), el('div', {}, btn('לאפס את ההתקדמות', async () => { if (await ask('לאפס את כל ההתקדמות?', 'הציונים ואורכי הקטעים בכל העליות יימחקו. ההקלטות יישארו.', [['לאפס', true, 'main'], ['ביטול', false]])) { P = { sections: {}, words: {}, last: null }; REV.clear(); saveP(); V = null; renderSettings(); } }))),
     el('p.muted', {}, 'הטקסט: "מקרא על פי המסורה" מתוך ', el('a', { href: 'https://www.sefaria.org/Deuteronomy.11.26-16.17' }, 'ספריא'), ', ברישיון CC BY-SA. ', el('a', { href: 'credits.html' }, 'פונטים ומקורות'))));
 }
 
@@ -672,6 +835,7 @@ const VIEWS = { learn: () => { resetView(); renderLearn(); }, teacher: renderTea
 function route() {
   document.activeElement?.blur(); // כדי שמקש הרווח יפעיל הקלטה מיד אחרי מעבר בין מסכים
   const v = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'learn';
+  if (V?.rec && V.review) { dropRec(V); worker.postMessage({ type: 'drop' }); }
   if (V?.rec) { V.rec.asr?.stop(); V.rec.m.stop(); V.rec = null; V.busy = false; }
   if (TT?.rec) { TT.rec.asr?.stop(); TT.rec.m.stop(); TT = null; }
   if (TT) TT.marking = null;
@@ -680,13 +844,14 @@ function route() {
   VIEWS[v]();
 }
 addEventListener('hashchange', route);
+addEventListener('beforeunload', e => { if (V?.rec && V.review) e.preventDefault(); });
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || $('#dlg').open || e.target.closest('input,select,button,a,textarea')) return;
   const h = location.hash.slice(1) || 'learn';
   if (h === 'learn') {
     if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) toggleRecord(); }
-    else if (e.key === 'Enter' && !e.repeat && !V.rec && !V.busy) { if (!V.result) playTeacher(); else if (V.outcome?.next || V.outcome?.move === 'down') next(); else step(1); }
-    else if (e.code === 'KeyG' && !helpHeld) { helpHeld = true; renderDock(); paint(); }
+    else if (e.key === 'Enter' && !e.repeat && !V.rec && !V.busy) { if (V.review) V.result ? nextError() : playFrom(V.listen || V.sel == null ? 0 : V.sel); else if (!V.result) playTeacher(); else if (V.outcome?.next || V.outcome?.move === 'down') next(); else step(1); }
+    else if (e.code === 'KeyG' && !helpHeld && !V.review) { helpHeld = true; renderDock(); paint(); }
   } else if (h === 'teacher') {
     if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) TT.marking ? tapWord() : recordTeacher(); }
     else if (e.key === 'Enter' && !e.repeat && !TT.rec && !TT.busy && !TT.marking && TT.v < sec().v[1]) goVerse(TT.v + 1);

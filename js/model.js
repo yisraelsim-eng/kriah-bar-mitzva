@@ -1,7 +1,7 @@
 // מודל הדיבור המקומי: מוריד פעם אחת, שומר בדפדפן, ומריץ במחשב. הקול לא יוצא לשום מקום.
 // פלט לכל 20 אלפיות שנייה: הסתברות לכל צליל (ראו phones.js).
 import { PH } from './phones.js';
-const STORE = 'kriah-model', RATE = 16000, HOP = 320, CHUNK = 24 * RATE, PAD = 2 * RATE;
+const STORE = 'kriah-model', RATE = 16000, HOP = 320, CHUNK = 24 * RATE, PAD = 2 * RATE, SHORT = 8 * RATE; // SHORT: מנה קצרה, כשמחשבים תוך כדי קריאה
 
 export const modelInfo = async base => (await fetch(base + 'index.json')).json();
 export async function isStored(base) {
@@ -30,22 +30,40 @@ export async function stored(base) {
   return out;
 }
 
-/** מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד. */
+/**
+ * מחזיר פונקציה: x (מונו 16kHz) -> {e: log-prob לכל צליל ב-PH לכל מסגרת, T}. הקלטה ארוכה מחולקת, עם שתי שניות חופפות בכל צד.
+ * stream(): אותו חישוב בזמן שהקול עוד מגיע, במנות קצרות, ואם המחשב לא מדביק את הקצב במנות ארוכות ויעילות יותר.
+ * push(x) מוסיף קול, end() מסיים ומחזיר {x, e, T}. run.speed: כמה שניות חישוב לשנייה של קול במכשיר הזה.
+ */
 export async function createModel(ort, bytes) {
   const s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }), K = PH.length;
-  return async x => {
-    const E = []; let T = 0;
-    for (let a = 0; a < x.length; a += CHUNK) {
-      const b0 = Math.max(0, a - PAD), b1 = Math.min(x.length, a + CHUNK + PAD); if (b1 - b0 < 1600 || (a && b1 - a < HOP)) continue;
-      const g = Float32Array.from(x.subarray(b0, b1)); let m = 0, v = 0;
-      for (const q of g) m += q; m /= g.length; for (const q of g) v += (q - m) ** 2; v = Math.sqrt(v / g.length) + 1e-6;
-      for (let i = 0; i < g.length; i++) g[i] = (g[i] - m) / v;
-      const r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }), L = r[s.outputNames[0]].data, n = L.length / K;
-      const i0 = (a - b0) / HOP, i1 = b1 === x.length ? n : i0 + CHUNK / HOP, e = L.slice(i0 * K, i1 * K);
-      for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; }
-      E.push(e); T += i1 - i0;
-    }
-    const e = new Float32Array(T * K); let q = 0; for (const a of E) { e.set(a, q); q += a.length; }
-    return { e, T };
+  /** החלק שמתחיל בדגימה a. last: x נגמר, ואין מה לחכות להמשך. */
+  async function part(x, a, len, last, size = CHUNK) {
+    const b0 = Math.max(0, a - PAD), b1 = Math.min(len, a + size + PAD); if (b1 - b0 < 1600 || (a && b1 - a < HOP)) return null;
+    const g = Float32Array.from(x.subarray(b0, b1)); let m = 0, v = 0;
+    for (const q of g) m += q; m /= g.length; for (const q of g) v += (q - m) ** 2; v = Math.sqrt(v / g.length) + 1e-6;
+    for (let i = 0; i < g.length; i++) g[i] = (g[i] - m) / v;
+    const t0 = performance.now(), r = await s.run({ x: new ort.Tensor('float32', g, [1, g.length]) }), L = r[s.outputNames[0]].data, n = L.length / K;
+    if (g.length >= 2 * RATE) { const v = (performance.now() - t0) / 1000 / (g.length / RATE); run.speed = run.speed ? 0.6 * run.speed + 0.4 * v : v; }
+    const i0 = (a - b0) / HOP, i1 = last && b1 === len ? n : i0 + size / HOP, e = L.slice(i0 * K, i1 * K);
+    for (let t = 0; t < e.length; t += K) { let mx = -Infinity, z = 0; for (let k = 0; k < K; k++) mx = Math.max(mx, e[t + k]); for (let k = 0; k < K; k++) z += Math.exp(e[t + k] - mx); z = mx + Math.log(z); for (let k = 0; k < K; k++) e[t + k] -= z; }
+    return e;
+  }
+  const join = E => { const e = new Float32Array(E.reduce((n, a) => n + a.length, 0)); let q = 0; for (const a of E) { e.set(a, q); q += a.length; } return { e, T: e.length / K }; };
+  const run = async x => { const E = []; for (let a = 0; a < x.length; a += CHUNK) { const e = await part(x, a, x.length, true); if (e) E.push(e); } return join(E); };
+  run.stream = () => {
+    let x = new Float32Array(RATE * 60), n = 0, a = 0; const E = [];
+    return {
+      async push(y) {
+        if (n + y.length > x.length) { const z = new Float32Array(Math.max(n + y.length, x.length * 2)); z.set(x.subarray(0, n)); x = z; }
+        x.set(y, n); n += y.length;
+        const size = n > a + CHUNK + PAD ? CHUNK : SHORT;
+        if (n > a + size + PAD) { E.push(await part(x, a, n, false, size)); a += size; }
+      },
+      /** כמה שניות של קול עוד לא חושבו */
+      left: () => (n - a) / RATE,
+      async end(onPart) { for (const z = n - a; a < n; a += CHUNK) { const e = await part(x, a, n, true); if (e) E.push(e); onPart?.(Math.min(1, 1 - (n - a - CHUNK) / z)); } return { x: x.slice(0, n), ...join(E) }; },
+    };
   };
+  return run;
 }

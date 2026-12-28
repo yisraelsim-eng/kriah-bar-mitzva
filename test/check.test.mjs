@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import * as C from '../js/ctc.js';
 import * as K from '../js/check.js';
 import * as G from '../js/gop.js';
+import * as R from '../js/review.js';
+import * as L from '../js/learn.js';
+import { pool, round } from '../js/game.js';
 import { phones, PH } from '../js/phones.js';
 import { trope } from '../js/hebrew.js';
 const J = f => JSON.parse(fs.readFileSync(new URL('../data/' + f, import.meta.url)));
@@ -53,4 +56,41 @@ test('טעמים: אצל הקורא של ההקלטות רוב המילים מז
 test('המודל שלם ומתחת למגבלת GitHub', () => {
   const m = JSON.parse(fs.readFileSync(new URL('model/index.json', root)));
   for (const p of m.parts) { assert.equal(fs.statSync(new URL('model/' + p.name, root)).size, p.size); assert(p.size < 1e8); }
+});
+
+// ---------- קריאה ברצף ----------
+const V0 = [d.verses[0], d.verses[1]].map(v => v.units), words = V0.flat(), sayW = u => phones(u).map(p => p.p);
+const at = say => { const [e, T] = fake(say); return R.locate(e, T, words); };
+test('קריאה ברצף: כל המילים נמצאות, ולפי הסדר', () => {
+  const l = at(words.flatMap(sayW)); assert(l.words.every(Boolean)); assert.equal(l.extra.length, 0);
+  l.words.forEach((w, i) => i && assert(w.t0 >= l.words[i - 1].t1)); assert.deepEqual(R.readRange(l.words), [0, words.length]);
+});
+test('קריאה ברצף: דילוג, חזרה אחורה ועצירה באמצע', () => {
+  assert.deepEqual(at(words.flatMap((u, i) => (i === 2 ? [] : sayW(u)))).words.map((w, i) => (w ? null : i)).filter(x => x !== null), [2]);
+  const again = at([...words.slice(0, 5), ...words.slice(3)].flatMap(sayW)); assert(again.words.every(Boolean)); assert.equal(again.extra.length, 1);
+  const n = 6, stop = at(words.slice(0, n).flatMap(sayW)); assert.deepEqual(R.readRange(stop.words), [0, n]);
+});
+test('קריאה ברצף: טעות במילה אחת לא נחשבת דילוג', () => {
+  const l = at(words.flatMap((u, i) => { const p = sayW(u); if (i === 1) p[p.findIndex(x => 'bvgdhzxtyklmnspfcrS'.includes(x))] = 'g'; return p; })); assert(l.words.every(Boolean));
+});
+test('חיתוך פסוק בלי הדיבור המיותר, עם זמנים נכונים', () => {
+  const loc = { words: [{ t0: 20, t1: 30 }, { t0: 100, t1: 120 }], extra: [[50, 80]] }, { parts, time } = R.pieces(loc, 0, 2, 200);
+  assert.deepEqual(parts, [[8, 47], [82, 160]]); assert.equal(time(5), 13); assert.equal(time(39 + 10), 92);
+  assert.equal(R.gather(new Float32Array(200 * 3), parts, 3).length, (39 + 78) * 3);
+});
+test('המרת קצב דגימה במנות שווה להמרה בבת אחת, ושומרת על הצליל', () => {
+  for (const rate of [48000, 44100]) {
+    const x = Float32Array.from({ length: rate }, (_, i) => Math.sin(2 * Math.PI * 440 * i / rate)), run = n => { const r = R.resampler(rate), o = []; for (let i = 0; i < x.length; i += n) o.push(...r.push(x.subarray(i, i + n))); o.push(...r.end()); return o; };
+    const a = run(rate), b = run(1777); assert.equal(a.length, b.length); assert(Math.abs(a.length - 16000) < 3);
+    for (let i = 100; i < 15900; i += 7) { assert(Math.abs(a[i] - b[i]) < 1e-5); assert(Math.abs(a[i] - Math.sin(2 * Math.PI * 440 * i / 16000)) < 0.01, rate + ' ' + i); }
+  }
+});
+test('חזרה ברצף מעדכנת רק ציוני מילים, ולא את המקום בלימוד', () => {
+  const s = d.sections[0], st = L.newState(s), before = structuredClone(st), w = {}, n = d.verses.slice(s.v[0], s.v[1] + 1).reduce((a, v) => a + v.units.length, 0);
+  const marks = Array.from({ length: n }, (_, i) => (i === 0 ? false : i < 10 ? true : null)), o = L.applyReview(d.verses, s, st, w, marks);
+  assert.equal(o.pct, 0.9); assert.equal(st.level, before.level); assert.deepEqual(st.pos, before.pos); assert.equal(w[d.verses[0].ref][0], 0); assert.equal(w[d.verses[0].ref][1], 0.5); assert.equal(st.reviews, 1);
+});
+test('משחק ההמתנה: תמיד יש תשובה אחת נכונה', () => {
+  const by = pool(d.verses.flatMap(v => v.units)); let last;
+  for (let i = 0; i < 500; i++) { const r = round(by, last); assert.notEqual(r.want, last); assert.equal(r.opts.length, 4); assert.equal(new Set(r.opts.map(o => o.n)).size, 4); assert.equal(r.opts.filter(o => trope(o).name === r.want).length, 1); last = r.want; }
 });

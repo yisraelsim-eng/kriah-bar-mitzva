@@ -2,7 +2,7 @@
 import { settings } from './store.js';
 import { RATE } from './dsp.js';
 
-let ctx, stream, idle;
+let ctx, stream, idle, tapReady;
 const ac = () => (ctx ||= new AudioContext());
 
 export async function openMic() {
@@ -20,7 +20,8 @@ export async function openMic() {
 }
 export const closeMic = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; };
 
-export async function record(onLevel) {
+/** onPcm(מנה של חצי שנייה, קצב הדגימה). בסיום stop מחזיר גם tapped: כמה שניות נמסרו, ו-took: כמה עברו. */
+export async function record(onLevel, onPcm) {
   const s = await openMic();
   const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported(m));
   const mr = new MediaRecorder(s, { mimeType: mime, audioBitsPerSecond: 96000 }), parts = [];
@@ -35,16 +36,26 @@ export async function record(onLevel) {
     if (p > 0.99) clipped++;
     onLevel?.(p); raf = requestAnimationFrame(tick);
   };
+  let node = null, got = 0, ended, t0 = 0;
+  if (onPcm) {
+    await (tapReady ||= ac().audioWorklet.addModule(new URL('./tap.js', import.meta.url)).catch(e => { tapReady = null; throw e; }));
+    node = new AudioWorkletNode(ac(), 'tap', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+    const fin = new Promise(r => { ended = r; });
+    node.port.onmessage = ({ data }) => { if (!data) return ended(); got += data.length; onPcm(data, ac().sampleRate); };
+    node.fin = fin; src.connect(node); t0 = performance.now();
+  }
   tick(); mr.start(250);
   return {
     track: s.getAudioTracks()[0],
     async stop() {
       await new Promise(r => setTimeout(r, 200)); // שההברה האחרונה לא תיחתך
+      const took = (performance.now() - t0) / 1000;
+      if (node) { node.port.postMessage(0); await Promise.race([node.fin, new Promise(r => setTimeout(r, 1500))]); node.disconnect(); }
       const done = new Promise(r => { mr.onstop = r; });
       mr.stop(); await done;
       cancelAnimationFrame(raf); src.disconnect(); onLevel?.(0);
       idle = setTimeout(closeMic, 60000);
-      return { blob: new Blob(parts, { type: mr.mimeType }), clipped: clipped > 3 };
+      return { blob: new Blob(parts, { type: mr.mimeType }), clipped: clipped > 3, took, tapped: got / ac().sampleRate };
     },
   };
 }
