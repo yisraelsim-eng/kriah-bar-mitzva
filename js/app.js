@@ -335,7 +335,7 @@ async function finishRecord() {
     const [{ blob }, heard] = await Promise.all([m.stop(), asr?.stop()]);
     const st = me.student = await A.decode(blob), t = await teacherChunk(me.chunk);
     if (t?.src === 'site') t.skip = me.units.map(({ v, k }) => !!VOICE.notes?.[D.verses[v].ref]?.skip?.includes(k));
-    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, useModel: mlReady() });
+    const cmp = await analyze({ type: 'check', s: st.low, t: t?.low, marks: t?.marks, units: me.units.map(x => x.u), desc: t?.desc, haf: kindOf(me.chunk[0][0]) === 'haftara', strict: set.strict, strictP: set.strictP, useModel: mlReady() });
     if (me !== V) return;
     if (cmp.voiced < 0.3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
     else grade(cmp, heard, t);
@@ -658,6 +658,7 @@ async function renderSettings() {
       el('small', {}, 'המלאה יורדת פעם אחת (כ-200 מגה-בייט) ורצה כולה במחשב הזה. בזיהוי של הדפדפן נבדקות רק האותיות, והקול נשלח ליצרן הדפדפן. בדיקת המנגינה והטעמים נעשית תמיד במחשב.'),
       set.asr === 'local' && mlReady() && el('small', {}, ML.info?.threads > 1 ? 'הבדיקה המלאה פועלת.' : 'הבדיקה המלאה פועלת, אבל בדפדפן הזה לאט. ב-Chrome או Edge מעודכנים היא מהירה יותר.'),
       set.asr !== 'local' && el('div', {}, btn('למחוק את המודל מהמחשב', async () => { await M.remove(); ML.state = 'off'; sessionStorage.removeItem('kriah:iso'); renderSettings(); }, { cls: 'quiet' }))),
+    el('div.field', {}, el('b', {}, 'כמה להקפיד על אותיות, ניקוד והטעמה'), el('div', {}, pick('strictP', [['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'יש קולות שהבדיקה מבינה פחות טוב. אם הרבה מילים נכונות מסומנות, כדאי לעבור ל"מקל".')),
     el('div.field', {}, el('b', {}, 'כמה להקפיד על המנגינה'), el('div', {}, pick('strict', [['easy', 'מקל'], ['normal', 'רגיל'], ['hard', 'מחמיר']])), el('small', {}, 'אם מילים שנקראו טוב מסומנות באדום, כדאי לעבור ל"מקל".')),
     el('div.field', {}, el('b', {}, 'להתחיל להקליט לבד אחרי שהמורה מסיים'), el('div', {}, pick('auto', [[true, 'כן'], [false, 'לא']]))),
     el('div.field', {}, el('b', {}, 'מיקרופון'), el('select', { onchange: e => { setS({ mic: e.target.value }); A.closeMic(); } }, el('option', { value: '' }, 'ברירת המחדל של המחשב'), mics.map((d, i) => el('option', { value: d.deviceId, selected: set.mic === d.deviceId }, d.label || 'מיקרופון ' + (i + 1)))), el('small', {}, 'אוזניות עם מיקרופון משפרות את הבדיקה.')),

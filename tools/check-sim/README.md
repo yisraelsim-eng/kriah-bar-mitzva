@@ -15,5 +15,7 @@
 | `tv.mjs`, `tt.py`, `texp.py` | רשת קטנה שמזהה את הטעם מצורת הניגון (`data/trope.json`) |
 | `syn.py` | "תלמיד" מלאכותי למדידה: קול אמיתי עם שגיאות שתולות (WORLD vocoder) |
 | `em.py`, `eg.py`, `fin3.mjs`, `fin5.mjs` | המדידות שב-reliability.html |
+| `pts.py`, `wl.py` | המשקלות של "נקודות החשד" ב-`js/check.js`: נבחרים על שני קוראים ונמדדים על השלישי |
+| `syn_ctl.py` | קבוצת ביקורת: אותן תפירות, אבל עם צליל נכון. מה שמסומן שם הוא סימון שווא |
 
-**הקולות.** לאימון: PocketTorah (CC BY-SA 3.0) וקריאות מבראשית ומשמות מ-LibriVox (נחלת הכלל). למדידה בלבד, ולא לאימון: הקלטות של Isaac Gantwerk Mayer מארכיון האינטרנט (CC BY-SA 4.0).
+**הקולות.** לאימון: PocketTorah (CC BY-SA 3.0), הרב דן בארי (CC BY-SA 3.0), מגילת אסתר של Hillel Ḥayyim Lavery-Yisraëli (CC BY-SA 4.0) וקריאות מבראשית ומשמות מ-LibriVox (נחלת הכלל). למדידה בלבד, ולא לאימון: הקלטות של Isaac Gantwerk Mayer (CC BY-SA 4.0), David Wietchner ו-Aryeh Abramovitz מארכיון האינטרנט.

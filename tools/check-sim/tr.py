@@ -1,6 +1,6 @@
 import torch,numpy as np,json,soundfile as sf,subprocess,time,os,sys,random,math
 from concurrent.futures import ThreadPoolExecutor
-from model import W
+from m import W
 from spl import Pool,edit
 EDIT=float(os.environ.get('EDIT','0'));POOL=None
 AL=sys.argv[1];INIT=sys.argv[2];OUT=sys.argv[3];MINS=float(sys.argv[4]);LR=float(sys.argv[5]) if len(sys.argv)>5 else 3e-5
@@ -9,7 +9,7 @@ A={};stamp=0;WAV={}
 def reload():
     global A,stamp
     s=os.path.getmtime(AL)
-    if s!=stamp: stamp=s;A={k:v for k,v in json.load(open(AL)).items() if not k.startswith('my')};prep();mkpool()
+    if s!=stamp: stamp=s;A={k:v for k,v in json.load(open(AL)).items() if k[:2] not in('my','wi','ar')};prep();mkpool()
 def mkpool():
     global POOL
     if EDIT:
@@ -38,8 +38,9 @@ def fade(p):
         if len(q)>2*k: q[:k]*=r;q[-k:]*=r[::-1]
     return np.concatenate(p)
 def aug(x,sp):
+    sp=bool(sp)
     # גובה וצבע קול (דגימה מחדש), קצב, מסנן, רעש
-    p=nr.uniform(.82,1.3) if nr.random()<.7 else 1.;t=nr.uniform(.85,1.7 if not sp else 1.15)
+    p=nr.uniform(.82,1.3) if nr.random()<.7 else 1.;t=nr.uniform(.85,1.7) if not sp else nr.uniform(.6,1.15)
     af=f'asetrate={int(16000*p)},aresample=16000,atempo={min(2,max(.5,t/p)):.3f}'
     if nr.random()<.4: af+=f',highpass=f={nr.uniform(60,250):.0f}'
     if nr.random()<.4: af+=f',lowpass=f={nr.uniform(3000,7500):.0f}'
@@ -54,12 +55,12 @@ def item(s):
         pre=n.rsplit('-',1)[0]
         with LK:
             for q in [k for k in A if k.rsplit('-',1)[0]==pre and k[0]!='l'][:6]+[n]: POOL.add(q)
-        x,y,_=edit(POOL,n,i,j,nr,EDR);return aug(x,n[0]=='l'),y
+        x,y,_=edit(POOL,n,i,j,nr,EDR,float(os.environ.get('MV','0')));return aug(x,n[0]in'lb'),y
     if r<float(KP):
         # מילים בסדר אקראי: שהמודל לא ילמד לנחש לפי הפסוק
         U=len(P);lp=A[n]['lp'];w=[int(k) for k in nr.integers(0,U,(j-i)*2) if lp[k]>-1.5 and A[n]['m'][k+1]-A[n]['m'][k]<4][:j-i]
-        if len(w)>1: return aug(fade([cut(n,k,k+1) for k in w]),n[0]=='l'),[p for k in w for p in P[k]]
-    return aug(cut(n,i,j),n[0]=='l'),[p for k in range(i,j) for p in P[k]]
+        if len(w)>1: return aug(fade([cut(n,k,k+1) for k in w]),n[0]in'lb'),[p for k in w for p in P[k]]
+    return aug(cut(n,i,j),n[0]in'lb'),[p for k in range(i,j) for p in P[k]]
 def batches():
     while True:
         reload();S=[SEG[k] for k in nr.permutation(len(SEG))[:400]];S.sort(key=lambda s:A[s[0]]['m'][s[2]]-A[s[0]]['m'][s[1]]);B=[];q=[];
@@ -104,5 +105,5 @@ if __name__=='__main__':
         if mi%ACC==0: gn=float(torch.nn.utils.clip_grad_norm_(body+hd,1.));opt.step();opt.zero_grad();it+=1
         sec+=float(n.sum())/50;avg=float(loss.detach()) if avg is None else .97*avg+.03*float(loss.detach())
         if mi%ACC==0 and (it<4 or it%20==0): print(it,open('/proc/self/statm').read().split()[1][:-5] or 0,f'{el/60:.1f}m loss {avg:.3f} gn {gn:.2f} wait {wt:.1f} audio {sec/3600:.2f}h',flush=True)
-        if time.time()-last>900: last=time.time();torch.save(w.state_dict(),OUT)
+        if time.time()-last>300: last=time.time();torch.save(w.state_dict(),OUT)
     torch.save(w.state_dict(),OUT);print('done',it)

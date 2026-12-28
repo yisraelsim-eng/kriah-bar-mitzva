@@ -29,12 +29,34 @@ class Pool:
         if q[3] and f:
             r=float(np.clip(f/q[3],.84,1.19));x=np.interp(np.arange(0,len(x)-1,r),np.arange(len(x)),x).astype('f4')
         return k,x
-def edit(pool,n,i0,i1,rng,rate=.16):
+def edit(pool,n,i0,i1,rng,rate=.16,stress=0.):
     """קטע של מילים i0..i1 עם שגיאות. מחזיר אות, תוויות"""
     A=pool.A[n];x=pool.wav(n);F=pool.F[n];a0=max(0,A['m'][i0]-.03);a1=A['m'][i1]+.03
     pr=[[p,t,i] for i in range(i0,i1) for p,t in zip(A['ph'][i],A['pt'][i])];lab=[p for p,_,_ in pr];cuts=[];z=0
+    # הזזת הטעמה שלמה במילה: ההברה המוטעמת נחלשת ושכנתה מתחזקת
+    mv={}
+    if stress:
+        by={}
+        for q in range(len(pr)-2):
+            (c,t,i),(v,t1,ii),(c2,t2,_)=pr[q],pr[q+1],pr[q+2]
+            if ii==i and v in V: by.setdefault(i,[]).append(q if c in C and c2 in C and .08<t2-t<1.6 and A['lp'][i]>-.8 else None)
+        for i,L in by.items():
+            if len(L)<2 or rng.random()>stress: continue
+            S=[k for k,q in enumerate(L) if q is not None and pr[q+1][0]>=25]
+            if not S: continue
+            k=S[0];N=[n for n in (k-1,k+1) if 0<=n<len(L) and L[n] is not None and pr[L[n]+1][0]<25]
+            if not N: continue
+            r={}
+            for q in (L[k],L[N[rng.integers(len(N))]]):
+                (c,t,_),(v,_,_),(_,t2,_)=pr[q],pr[q+1],pr[q+2];g=F[int(t*50):int(t2*50)];g=g[g>0];w=v+5 if v<25 else v-5
+                d=pool.donor(n,lambda a,b:a==c and b==w,t2-t,float(np.median(g)) if len(g)>2 else 0.,i,rng,True)
+                if not d: break
+                r[q]=d
+            if len(r)==2: mv.update(r)
     while z<len(pr)-2:
         (c,t,i),(v,t1,ii),(c2,t2,_)=pr[z],pr[z+1],pr[z+2]
+        if z in mv:
+            (a,b),y=mv[z];s0=x[int(max(0,t-.05)*16000):int((t2-.05)*16000)].astype('f4')/32767;e=np.sqrt((s0**2).mean()/((y**2).mean()+1e-9));cuts.append((t-.05,t2-.05,y*float(np.clip(e,.4,2.5))));lab[z]=a;lab[z+1]=b;z+=2;continue
         if c in C and (v in V or v==SH) and ii==i and c2 in C and .08<t2-t<1.6 and A['lp'][i]>-.8 and rng.random()<rate:
             g=F[int(t*50):int(t2*50)];g=g[g>0];f=float(np.median(g)) if len(g)>2 else 0.;d=t2-t;u=rng.random();N=None;st=None
             if u<.2: N=lambda a,b:b in V and a==c and lo(b)!=lo(v) and (v==SH or (b>=25)==(v>=25))          # תנועה

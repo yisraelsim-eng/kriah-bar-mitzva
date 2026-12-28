@@ -4,9 +4,18 @@ import * as G from './gop.js';
 import { trope, consonants } from './hebrew.js';
 import { tropeVec, tropeMatch } from './trope.js';
 
-// ספי ההחלטה נקבעו במדידה על קורא שהמודל לא שמע באימון (ראו reliability.html).
-// soft: מתחת לזה זה רק חשד, קו כתום.
-export const LIM = { c: -4, v: -4, st: 0, soft: { c: -1.5, v: -1.5, st: 3 }, heard: -3, tune: { easy: 6, normal: 4.9, hard: 4.1 } };
+// נקודות חשד לכל מילה, על האות, על התנועה ועל ההטעמה: ככל שהציון של gop.js נמוך יותר יש יותר נקודות, והן מצטברות.
+// PTS[k][i] = נקודות לכל יחידה בין KNOT[i] ל-KNOT[i+1]. המשקלות והספים (red לפי רמת ההקפדה, soft = קו כתום)
+// נבחרו במדידה על קוראים שהמודל לא שמע באימון (ראו reliability.html).
+const KNOT = [-12, -6, -3, -1, 1, 3, 6];
+const PTS = {
+  c: [0.331, 0.568, 0, 0.315, 0.184, 0.233],
+  v: [0.683, 0.696, 0.174, 0, 0, 0.101],
+  st: [0.158, 0.014, 0.198, 0.073, 0, 0.655],
+};
+export const LIM = { red: { easy: 3.9, normal: 3, hard: 2.4 }, soft: 2, heard: -3, tune: { easy: 6, normal: 4.9, hard: 4.1 } };
+/** נקודות החשד של ציון x מסוג k. בלי ציון: אפס. */
+export const points = (k, x) => (x == null ? 0 : PTS[k].reduce((s, w, i) => s + w * (KNOT[i + 1] - Math.min(KNOT[i + 1], Math.max(KNOT[i], x))), 0));
 
 const un = ({ s, d }) => { const b = atob(d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return Float32Array.from(new Int16Array(u.buffer), v => v * s); };
 /** data/trope.json -> מערכים */
@@ -38,11 +47,13 @@ export const describe = h => h.words.map(w => ({ c: r1(w.c?.s), v: r1(w.v?.s), s
 const r1 = x => (x == null ? null : Math.round(Math.max(-30, Math.min(30, x)) * 10) / 10);
 
 /** תשובה להגייה של מילה: {ok, why, sus}. ok=false: טעות. sus: חשד בלבד, והמילה נחשבת נכונה. t = describe של אותה מילה אצל המורה, או null. */
-export function pronounce(w, t) {
-  if (w.lp < LIM.heard) return { ok: null, why: 'unheard', sus: false };
-  const bad = (x, y, lim) => x != null && x < lim && !(y != null && y < 0 && x > y - 2); // מה שלא נשמע ברור אצל המורה לא נחשב טעות
-  for (const [L, ok] of [[LIM, false], [LIM.soft, true]]) for (const [k, why] of [['c', 'letter'], ['v', 'vowel'], ['st', 'stress']]) if (bad(w[k]?.s, t?.[k], L[k])) return { ok, why, sus: ok };
-  return { ok: true, why: null, sus: false };
+export function pronounce(w, t, strict = 'normal') {
+  // מילה שלא נשמעה. אם לפחות חצי מהצלילים שלה נשמעו זו כנראה טעות במילה קצרה, וממשיכים לבדוק
+  if (w.lp < LIM.heard && !(w.ph && w.ph.filter(o => o.e > LIM.heard).length * 2 >= w.ph.length)) return { ok: null, why: 'unheard', sus: false };
+  // מה שלא נשמע ברור אצל המורה לא נחשב טעות
+  const p = ['c', 'v', 'st'].map(k => { const x = w[k]?.s, y = t?.[k]; return y != null && y < 0 && x > y - 2 ? 0 : points(k, x); });
+  const sum = p[0] + p[1] + p[2], red = sum > LIM.red[strict], sus = !red && sum > LIM.soft;
+  return { ok: !red, why: red || sus ? ['letter', 'vowel', 'stress'][p.indexOf(Math.max(...p))] : null, sus };
 }
 /** ציון הניגון: סטייה מהמורה בחצאי טונים, ועוד עד כמה זה נשמע כמו טעם אחר. גבוה = רחוק. */
 export const tuneScore = (err, tr, t) => { const x = tr ? Math.min(3, tr.s - Math.min(0, t?.tr ?? 0)) : null; return err == null ? (x == null ? null : 2.7 - 0.7 * x) : x == null ? err * 1.36 + 1.5 : err * 1.36 - 0.7 * x; };

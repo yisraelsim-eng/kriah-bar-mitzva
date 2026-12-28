@@ -24,7 +24,7 @@ async function teacher({ pcm, units, marks, haf }) {
   return { marks: h.marks.map(t => Math.min(pcm.length / 16000, t)), desc: describe(h) };
 }
 /** בדיקת קריאה של התלמיד. t/marks/desc של המורה יכולים לחסור; בלי מודל נבדקת רק המנגינה. */
-async function check({ s, t, marks, units, desc, strict, useModel, haf }) {
+async function check({ s, t, marks, units, desc, strict, strictP, useModel, haf }) {
   const S = features(s), out = { voiced: S.voiced, peak: S.peak, words: null, pron: null };
   if (S.voiced < 0.3) return out;
   if (t) Object.assign(out, compareMelody(features(t), S, marks, strict));
@@ -33,7 +33,7 @@ async function check({ s, t, marks, units, desc, strict, useModel, haf }) {
     const { e, T } = await model(s); h = hear(units, e, T, S, net, haf);
     // כשרוב המילים לא נשמעו עדיף לומר "לא שמעתי" מאשר לצבוע הכול באדום
     if (h && h.heard < 0.5) { out.deaf = true; h = null; }
-    if (h) out.pron = h.words.map((w, i) => ({ c: w.c, v: w.v, st: w.st, ...pronounce(w, desc?.[i]) }));
+    if (h) out.pron = h.words.map((w, i) => ({ c: w.c, v: w.v, st: w.st, ...pronounce(w, desc?.[i], strictP) }));
   }
   if (!out.words && !h) return out;
   out.words = units.map((u, i) => {
