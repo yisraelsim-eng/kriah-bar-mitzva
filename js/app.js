@@ -127,6 +127,8 @@ const inChunk = (v, k) => V.chunk.some(([cv, a, b]) => cv === v && k >= a && k <
 const uid = (v, k) => v + '-' + k;
 
 function sidebar(pick) {
+  // בטלפון העליות בשורה נגללת: העליה הנוכחית נשארת בתצוגה
+  requestAnimationFrame(() => { const b = main.querySelector('.side [aria-current]'), s = b?.closest('.side'); if (s && s.scrollWidth > s.clientWidth) { const x = b.getBoundingClientRect(), y = s.getBoundingClientRect(); s.scrollLeft += (x.left + x.right - y.left - y.right) / 2; } });
   return el('aside.side', {}, el('ul', {}, D.sections.map(s => {
     const m = Math.round(L.sectionMastery(D.verses, s, P.words) * 100);
     return el('li', {}, btn([el('b', {}, s.name), el('span', {}, m + '%'), el('i', { style: `--p:${m}%`, 'aria-hidden': 'true' })], () => pick(s.id), { 'aria-current': s.id === secId ? 'true' : null, title: s.ref }));
@@ -600,7 +602,7 @@ function renderReview(dock) {
       : btn('לקרוא', toggleRecord, { cls: cls('read', ' rec'), key: 'רווח', disabled: !ready }),
     listen, idle && V.student && !playing && btn('לשמוע אותי', () => playStudent(), { cls: 'big' }), el('span.sp'),
     idle && el('label', {}, el('span.sr', {}, 'מהירות ההשמעה'), el('select', { onchange: e => setS({ speed: +e.target.value }) }, SPEEDS.map(([v, l]) => el('option', { value: String(v), selected: set.speed === v }, l))))));
-  dock.replaceChildren(...kids); dock.parentElement.classList.toggle('has-result', !!R || !!V.rec);
+  dock.replaceChildren(...kids.filter(Boolean)); dock.parentElement.classList.toggle('has-result', !!R || !!V.rec);
 }
 const SPEEDS = [[0.7, 'השמעה איטית מאוד'], [0.85, 'השמעה איטית'], [1, 'השמעה רגילה']];
 
@@ -641,7 +643,7 @@ function renderDock() {
     R?.line && btn('קו המנגינה', () => { V.showLine = !V.showLine; renderDock(); }, { 'aria-pressed': String(!!V.showLine) }),
     el('span.muted', {}, `קטע ${V.index + 1} מתוך ${V.count} · אורך: ${L.LEVELS[V.level].name}`),
     set.show === 'auto' && chunkStage() > 0 && btn('להציץ בניקוד ובטעמים', () => { helpHeld = !helpHeld; renderDock(); paint(); }, { 'aria-pressed': String(helpHeld) })));
-  dock.replaceChildren(...kids); dock.parentElement.classList.toggle('has-result', !!R);
+  dock.replaceChildren(...kids.filter(Boolean)); dock.parentElement.classList.toggle('has-result', !!R);
 }
 function resultView(R) {
   const n = R.marks.length, ok = R.marks.filter(x => x === true).length, bad = R.marks.filter(x => x === false).length, unk = n - ok - bad, o = V.outcome, out = [];

@@ -15,7 +15,7 @@ h1,h2,h3{font-family:Frank,serif;font-weight:600;line-height:1.2;margin:0;text-w
 p{margin:0}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer;border:1px solid var(--line);background:#fff;border-radius:var(--r);padding:7px 14px;white-space:nowrap}
-button:hover:not(:disabled){border-color:var(--tekhelet);background:#f0f5fb}
+@media(hover:hover){button:hover:not(:disabled){border-color:var(--tekhelet);background:#f0f5fb}}
 button:disabled{opacity:.5;cursor:not-allowed}
 button.main{background:var(--tekhelet);border-color:var(--tekhelet);color:#fff;font-weight:600}
 button.main:hover:not(:disabled){background:var(--tekhelet-d)}
