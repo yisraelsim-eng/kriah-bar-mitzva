@@ -906,13 +906,13 @@ let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() 
 (async () => {
   try {
     const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(u + ' ' + r.status); return r.json(); };
-    const man = await get('data/index.json'), want = new URLSearchParams(location.search).get('p');
-    D = await get(`data/${man.list.some(x => x.id === want) ? want : man.default}.json`);
+    const man = await get('data/index.json'), want = new URLSearchParams(location.search).get('p'), it = man.list.find(x => x.id === want) || man.list.find(x => x.id === man.default);
+    D = await get(`data/${it.id}.json`);
     P = S.loadProgress(D.id);
     VOICE = await get(`data/${D.id}.voice.json`).catch(() => null); secId = D.sections.some(s => s.id === P.last) ? P.last : D.sections[0].id;
     const days = Math.round((new Date(D.date + 'T00:00') - new Date().setHours(0, 0, 0, 0)) / 864e5);
     document.title = `${D.title} · קריאה בתורה`; $('#title').textContent = D.title;
-    $('#when').textContent = `בר מצווה בשבת ${D.hebrewDate}` + (days > 1 ? ` · עוד ${days} ימים` : days === 1 ? ' · מחר' : '');
+    $('#when').textContent = it.hidden ? 'פרשה לניסיון' : `בר מצווה בשבת ${D.hebrewDate}` + (days > 1 ? ` · עוד ${days} ימים` : days === 1 ? ' · מחר' : '');
     try { recs = new Map((await S.allRecs()).map(r => [r.ref, r])); } catch { await ask('ההקלטות לא זמינות', 'הדפדפן חוסם שמירה במחשב, אולי בגלל גלישה פרטית. אפשר לקרוא, אבל לא לשמור הקלטות.', [['הבנתי', true, 'main']]); }
     await document.fonts.load('40px Stam', 'א'); await document.fonts.load('40px Chumash', 'א');
     route();

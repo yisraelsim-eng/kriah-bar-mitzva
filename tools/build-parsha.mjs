@@ -1,12 +1,14 @@
 // בונה קובץ נתונים לפרשה ולהפטרה לפי תאריך הבר מצווה.
 //   npm install
-//   npm run parsha -- 2027-08-28 [--id reeh] [--diaspora] [--haftara "Isaiah 54:11-55:5"]
+//   npm run parsha -- 2027-08-28 [--id reeh] [--regular] [--hidden] [--diaspora] [--haftara "Isaiah 54:11-55:5"]
+// --regular: המפטיר וההפטרה של הפרשה עצמה, גם כשהשבת היא שבת מיוחדת (למשל מקץ בחנוכה).
+// --hidden: לא נעשית ברירת המחדל, ונפתחת רק בכתובת ?p=שם.
 // הטקסט: "מקרא על פי המסורה" דרך ספריא (CC BY-SA). העליות וההפטרה: @hebcal/leyning.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HDate } from '@hebcal/core';
-import { getLeyningOnDate } from '@hebcal/leyning';
+import { getLeyningForParsha, getLeyningOnDate } from '@hebcal/leyning';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = 'Miqra according to the Masorah';
@@ -87,6 +89,8 @@ export function parseVerse(html) {
     }
     if (!consonants(u.p)) { pending = u.k; continue; } // מילה שלמה שאינה נקראת מצטרפת לכתיב של הבאה אחריה
     if (pending) { u.k = pending + ' ' + (u.k || u.p); pending = ''; }
+    // סוף הפסוק נשאר במה שקוראים, גם כשהמילה האחרונה היא קרי וכתיב
+    if (u.k?.endsWith('׃')) { u.k = u.k.slice(0, -1); if (!u.p.endsWith('׃')) u.p += '׃'; }
     if (/[^\u0591-\u05c7א-ת ]/.test(u.p)) throw new Error('תו לא צפוי: ' + tok);
     units.push(u);
   }
@@ -96,7 +100,8 @@ export function parseVerse(html) {
 const [Y, M, D] = date.split('-').map(Number);
 const hd = new HDate(new Date(Y, M - 1, D));
 const res = getLeyningOnDate(hd, !args.includes('--diaspora'));
-const ley = Array.isArray(res) ? res.find(x => x.fullkriyah) : res;
+let ley = Array.isArray(res) ? res.find(x => x.fullkriyah) : res;
+if (args.includes('--regular') && ley?.parsha) ley = getLeyningForParsha(ley.parsha);
 if (!ley?.fullkriyah) throw new Error('אין קריאת שבת בתאריך הזה');
 
 const id = opt('id') || (ley.parsha || [ley.name.en]).join('-').toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -162,8 +167,9 @@ const out = {
 fs.writeFileSync(path.join(ROOT, 'data', id + '.json'), JSON.stringify(out));
 const mf = path.join(ROOT, 'data/index.json');
 const man = fs.existsSync(mf) ? JSON.parse(fs.readFileSync(mf, 'utf8')) : { default: id, list: [] };
-man.default = id;
-man.list = man.list.filter(x => x.id !== id).concat({ id, title: out.title, date });
+const hidden = args.includes('--hidden');
+if (!hidden) man.default = id;
+man.list = man.list.filter(x => x.id !== id).concat({ id, title: out.title, date, ...(hidden && { hidden: true }) });
 fs.writeFileSync(mf, JSON.stringify(man, null, 2) + '\n');
 console.log(`${out.title} · ${out.hebrewDate} · ${verses.length} פסוקים`);
 for (const s of sections) console.log(`  ${s.name}: ${s.ref} (${s.v[1] - s.v[0] + 1})`);
