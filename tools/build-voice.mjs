@@ -41,6 +41,6 @@ for (const s of D.sections) {
   }
   console.log(prefix + s.id, vs.length, 'פסוקים');
 }
-const old = path.join(ROOT, `data/${id}.voice.json`), keep = fs.existsSync(old) ? (({ verses, extra, ...m }) => m)(JSON.parse(fs.readFileSync(old))) : { name: '', nusach: '', source: '', license: '' };
+const old = path.join(ROOT, `data/${id}.voice.json`), keep = fs.existsSync(old) ? (({ verses, ...m }) => m)(JSON.parse(fs.readFileSync(old))) : { name: '', nusach: '', source: '', license: '' };
 fs.writeFileSync(old, JSON.stringify({ ...keep, verses: out }));
 console.log('לבדוק באוזן:\n' + warn.join('\n'));

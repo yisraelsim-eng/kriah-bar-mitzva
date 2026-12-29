@@ -72,19 +72,20 @@ const setS = o => { Object.assign(set, o); S.saveSettings(); };
 
 // ---------- קול המורה ----------
 const cache = new Map(), kindOf = v => D.sections.find(s => v >= s.v[0] && v <= s.v[1]).kind;
-/** מאיפה הקול לקטע: 'own' = הקלטות המורה, 'site' = ההקלטות הזמניות. לא מערבבים שני קולות בקטע אחד. */
-const voiceFor = chunk => (chunk.every(([v]) => recs.has(D.verses[v].ref)) ? 'own' : VOICE && chunk.every(([v]) => VOICE.verses[D.verses[v].ref]) ? 'site' : null);
+/** מאיפה הקול לקטע: 'own' = הוקלט במכשיר הזה, 'teacher' = הקלטת המורה שבאה עם האתר, 'site' = ההקלטות הזמניות. לא מערבבים שני קולות בקטע אחד. */
+const fromTeacher = v => VOICE?.teacher?.verses[D.verses[v].ref];
+const voiceFor = chunk => (chunk.every(([v]) => recs.has(D.verses[v].ref)) ? 'own' : set.voice !== 'site' && chunk.every(([v]) => fromTeacher(v)) ? 'teacher' : VOICE && chunk.every(([v]) => VOICE.verses[D.verses[v].ref]) ? 'site' : null);
 async function teacher(v, src) {
-  const ref = D.verses[v].ref, r = src === 'own' ? recs.get(ref) : VOICE?.verses[ref], key = src + ref;
+  const ref = D.verses[v].ref, r = src === 'own' ? recs.get(ref) : src === 'teacher' ? fromTeacher(v) : VOICE?.verses[ref], key = src + ref;
   if (!r) return null;
   let d = cache.get(key);
   if (!d || d.at !== r.at) {
-    const blob = r.blob || await fetch(`data/voice/${D.id}/${r.f}`).then(x => { if (!x.ok) throw new Error('ההקלטה לא נטענה, כדאי לבדוק את החיבור לאינטרנט'); return x.blob(); });
+    const blob = r.blob || await fetch(`data/voice/${src === 'teacher' ? VOICE.teacher.dir : D.id}/${r.f}`).then(x => { if (!x.ok) throw new Error('ההקלטה לא נטענה, כדאי לבדוק את החיבור לאינטרנט'); return x.blob(); });
     d = { ...(await A.decode(blob)), at: r.at };
     cache.set(key, d);
     if (cache.size > 10) cache.delete(cache.keys().next().value);
   }
-  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: src === 'site' ? (KIND === 'fast' ? r.fast : r.desc) || null : okDesc(r) ? r.desc : null };
+  return { ...d, marks: r.marks || evenMarks(D.verses[v], d.dur), asr: r.asr, desc: src !== 'own' ? (KIND === 'fast' ? r.fast : r.desc) || null : okDesc(r) ? r.desc : null };
 }
 const evenMarks = (v, dur) => {
   const w = v.units.map(H.durationWeight), sum = w.reduce((a, b) => a + b); let t = 0;
@@ -112,12 +113,21 @@ let V = null; // {chunk, units, before, result, sel, student, busy}
 let helpHeld = false, mode = set.mode; // mode משתנה גם זמנית, למשל כשעוברים לתרגל טעות
 const REV = new Map(); // חזרה ברצף שנבדקה נשארת פתוחה כשעוברים בין מסכים
 const allOf = s => D.verses.slice(s.v[0], s.v[1] + 1).map((v, i) => [s.v[0] + i, 0, v.units.length - 1]);
+/** הקטע שהמורה הקליט בעליה: [פסוק ראשון, אחרון], אם הוא רק חלק ממנה. בכניסה קוראים רק אותו, ואפשר לעבור לכל העליה. */
+function taughtPart(s) {
+  let a = s.v[0]; while (a <= s.v[1] && !fromTeacher(a)) a++; if (a > s.v[1]) return null;
+  let z = a; while (z < s.v[1] && fromTeacher(z + 1)) z++;
+  return a === s.v[0] && z === s.v[1] ? null : [a, z];
+}
+const wide = new Set(), partNow = () => !wide.has(secId) && taughtPart(sec()), revKey = () => secId + (partNow() ? ':part' : '');
+const setWide = on => { if (V?.rec || V?.busy) return; on ? wide.add(secId) : wide.delete(secId); resetView(); renderLearn(); };
+const partName = ([a, z]) => { const n = v => D.verses[v].he.split(', ')[1]; return a === z ? 'פסוק ' + n(a) : `פסוקים ${n(a)}–${n(z)}`; };
 function resetView() {
   if (V) V.listen = null;
   A.stopPlay();
   if (mode === 'review') {
-    const chunk = allOf(sec());
-    V = REV.get(secId) || { review: true, chunk, units: L.unitsOf(D.verses, chunk), result: null, sel: null, student: null, msg: null, rec: null, busy: false };
+    const part = partNow(), chunk = allOf(part ? { v: part } : sec());
+    V = REV.get(revKey()) || { review: true, key: revKey(), part, chunk, units: L.unitsOf(D.verses, chunk), result: null, sel: null, student: null, msg: null, rec: null, busy: false };
     return;
   }
   const c = L.currentChunk(D.verses, sec(), state());
@@ -208,11 +218,22 @@ function renderLearn() {
       btn('תצוגה', () => { more.view = !more.view; renderLearn(); }, { 'aria-expanded': String(more.view) }),
       more.view && el('div.more', {}, el('span', {}, 'איך להציג את הטקסט:'),
         el('span.seg', {}, view('עזרה שיורדת בהדרגה', 'auto'), view('ניקוד וטעמים', 'pointed'), view('ספר תורה', 'scroll')),
-        scroll ? [hasLines && opt('שורות כמו בספר', 'lines'), opt('עזר לקטע', 'help')] : set.show === 'pointed' && [opt('ניקוד', 'nikud'), opt('טעמים', 'taamim')])),
+        scroll ? [hasLines && opt('שורות כמו בספר', 'lines'), opt('עזר לקטע', 'help')] : set.show === 'pointed' && [opt('ניקוד', 'nikud'), opt('טעמים', 'taamim')]),
+      voicePick(s)),
     scroller, el('div.dock', { id: 'dock' })));
   if (text.classList.contains('lines')) fitLines(text);
   renderDock(); paint();
   if (V.sel != null) showWord(V.sel); else if (V.review) scroller.scrollTop = 0; else main.querySelector('.w:not(.dim)')?.scrollIntoView({ block: 'center' });
+}
+/** בעליה שיש בה הקלטה של המורה באתר: כמה לקרוא, ובאיזה קול. */
+function voicePick(s) {
+  let has = false; for (let v = s.v[0]; v <= s.v[1]; v++) has ||= !!fromTeacher(v);
+  if (!has) return null;
+  const part = taughtPart(s), on = set.voice !== 'site', { name } = VOICE.teacher;
+  const flip = () => { if (V.rec || V.busy) return; V.listen = null; A.stopPlay(); setS({ voice: on ? 'site' : 'teacher' }); renderLearn(); };
+  return el('div.voices', {}, part && V.review && el('span.seg', {}, btn(partName(part), () => setWide(false), { 'aria-pressed': String(!!V.part) }), btn('כל העליה', () => setWide(true), { 'aria-pressed': String(!V.part) })),
+    btn((on ? '✓ ' : '') + `ש${name} יקרא`, flip, { 'aria-pressed': String(on) }),
+    part && !(V.review && V.part) && on && el('span.muted', {}, `${name} קורא את ${partName(part)}.`));
 }
 const resize = d => { setS({ size: Math.max(28, Math.min(88, set.size + d)) }); renderLearn(); };
 
@@ -246,6 +267,7 @@ const clearNow = () => main.querySelectorAll('.w.now').forEach(e => e.classList.
 
 function clickWord(v, k) {
   if (V.rec || V.busy) return;
+  if (V.review && V.part && !inChunk(v, k)) { setWide(true); const i = V.units.findIndex(x => x.v === v && x.k === k); if (i >= 0) { V.sel = i; renderDock(); paint(); showWord(i); } return; }
   if (!inChunk(v, k)) { const st = state(); st.pos = [v, k]; st.streak = 0; saveP(); resetView(); renderLearn(); return; }
   V.sel = V.units.findIndex(x => x.v === v && x.k === k);
   if (V.sel === -1) return;
@@ -460,7 +482,7 @@ async function finishReview() {
     me.student = { pcm: r.pcm, rate: RATE, dur: r.pcm.length / RATE };
     if (r.voiced < 0.3 && r.read < 3) me.msg = { err: 'כמעט לא נשמע קול. כדאי לבדוק שהמיקרופון הנכון נבחר במסך "למורה ולהורים", ולקרוא קרוב אליו.' };
     else if (r.read < 3) me.msg = { err: `לא זוהו כאן מילים מתוך ${sec().name}. כדאי לוודא שנבחרה העליה הנכונה.` };
-    else { if (me === V) { grade(r, null, { skip }); REV.set(secId, me); } learnFrom(me, r); }
+    else { if (me === V) { grade(r, null, { skip }); REV.set(me.key, me); } learnFrom(me, r); }
   } catch (e) { me.msg = me.stop ? null : { err: 'הבדיקה נכשלה: ' + e.message + '. אפשר לנסות שוב.' }; }
   me.busy = false; me.wait = me.p = null; unlock();
   if (me === V) { renderDock(); paint(); refreshSide(); const b = errorsOf()[0]; if (b) showWord(b.i); }
@@ -522,7 +544,7 @@ function refreshSide() { main.querySelector('.side')?.replaceWith(sidebar(goSect
 
 /** אותו קטע שוב (גם אם הרמה כבר עלתה), או לפי ההמלצה. */
 function retry() {
-  if (V.review) { REV.delete(secId); resetView(); renderLearn(); return; }
+  if (V.review) { REV.delete(V.key); resetView(); renderLearn(); return; }
   const st = state(), { chunk, level } = V, o = V.outcome;
   // כשהמערכת קיצרה את הקטע, "שוב" פירושו הקטע הקצר
   if (o?.move !== 'down') { st.pos = [chunk[0][0], chunk[0][1]]; st.level = level; saveP(); }
@@ -578,7 +600,7 @@ function reviewView(R) {
 /** כמה שניות צפוי לחכות אחרי קריאת כל הקטע, לפי אורך ההקלטה שלו ומהירות המכשיר. */
 const slow = () => { const len = V.chunk.reduce((s, [v]) => s + (VOICE?.verses[D.verses[v].ref]?.marks.at(-1) || 0), 0); return len * ((LIVE.speed || ML.info?.speed || 0) * 1.17 - 1); };
 function renderReview(dock) {
-  const R = V.result, idle = !V.rec && !V.busy, playing = !!V.listen || A.isPlaying(), hasT = V.chunk.some(([v]) => voiceFor([[v]])), ready = mlReady(), s = sec(), whole = s.kind === 'haftara' ? 'כל ההפטרה' : s.id === 'M' ? 'כל המפטיר' : 'כל העליה', kids = [], E = R ? errorsOf() : [];
+  const R = V.result, idle = !V.rec && !V.busy, playing = !!V.listen || A.isPlaying(), hasT = V.chunk.some(([v]) => voiceFor([[v]])), ready = mlReady(), s = sec(), whole = V.part ? partName(V.part) : s.kind === 'haftara' ? 'כל ההפטרה' : s.id === 'M' ? 'כל המפטיר' : 'כל העליה', kids = [], E = R ? errorsOf() : [];
   document.body.classList.toggle('reading', !!V.rec);
   const sel = V.sel != null && idle && !R;
   if (V.busy) kids.push(...waiting(V.p != null ? 'רגע, בודק את כל הקריאה…' : 'רגע…'));
@@ -597,7 +619,7 @@ function renderReview(dock) {
   const at = D.sections.indexOf(s), nx = D.sections[at + 1];
   kids.push(el('div.row.acts', {},
     V.rec ? btn('סיימתי', toggleRecord, { cls: 'main big rec on', key: 'רווח' }) : V.busy ? null
-      : R ? [E.length ? btn(V.sel == null ? 'לטעות הראשונה' : 'לטעות הבאה', nextError, { cls: cls('next'), key: 'Enter' }) : nx && btn('ל' + nx.name, () => goSection(nx.id), { cls: cls('on') }), btn('לקרוא שוב', retry, { cls: 'big' })]
+      : R ? [E.length ? btn(V.sel == null ? 'לטעות הראשונה' : 'לטעות הבאה', nextError, { cls: cls('next'), key: 'Enter' }) : V.part ? btn('לכל העליה', () => setWide(true), { cls: cls('on') }) : nx && btn('ל' + nx.name, () => goSection(nx.id), { cls: cls('on') }), btn('לקרוא שוב', retry, { cls: 'big' })]
       : set.asr !== 'local' ? btn('להוריד את הבודק', () => { setAsr('local'); renderDock(); }, { cls: cls('get') })
       : btn('לקרוא', toggleRecord, { cls: cls('read', ' rec'), key: 'רווח', disabled: !ready }),
     listen, idle && V.student && !playing && btn('לשמוע אותי', () => playStudent(), { cls: 'big' }), el('span.sp'),
@@ -740,7 +762,7 @@ function renderTeacher() {
         TT.marking ? btn('ביטול', () => { TT.marking = null; A.stopPlay(); renderTeacher(); }) : [
           btn(TT.rec ? 'לעצור' : r ? 'להקליט מחדש' : 'להקליט', recordTeacher, { cls: 'big rec' + (TT.rec ? ' on' : ''), key: 'רווח', disabled: TT.busy }),
           TT.rec && el('span.meter', {}, el('i', { id: 'meter' })),
-          (r || site) && idle && btn(A.isPlaying() ? 'עצור' : r ? 'לשמוע' : 'לשמוע את ההקלטה הזמנית', () => playVerse(), { cls: 'big' }),
+          (r || site) && idle && btn(A.isPlaying() ? 'עצור' : r ? 'לשמוע' : voiceFor([[TT.v]]) === 'teacher' ? 'לשמוע את ' + VOICE.teacher.name : 'לשמוע את ההקלטה הזמנית', () => playVerse(), { cls: 'big' }),
           r && idle && btn('לסמן מתי מתחילה כל מילה', markWords),
           r && idle && btn('למחוק', delVerse),
           idle && btn('לפסוק הבא', () => TT.v < z && goVerse(TT.v + 1), { cls: 'big' + (r ? ' main' : ''), key: 'Enter', disabled: TT.v >= z })]),
@@ -780,7 +802,7 @@ async function recordTeacher() {
 }
 async function playVerse(k) {
   if (A.isPlaying()) { A.stopPlay(); return; }
-  const me = TT, t = await teacher(me.v, recs.has(D.verses[me.v].ref) ? 'own' : 'site'); if (!t) return;
+  const me = TT, t = await teacher(me.v, voiceFor([[me.v]])); if (!t) return;
   const [s, e] = k == null ? [0, t.dur] : [t.marks[k], t.marks[k + 1]];
   let last;
   const p = A.play(t.pcm.subarray(s * t.rate | 0, e * t.rate | 0), t.rate, { onTime: x => {

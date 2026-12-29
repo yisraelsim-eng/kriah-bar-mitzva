@@ -19,11 +19,12 @@ export const putRec = r => tx('readwrite', s => s.put(r));
 export const delRec = ref => tx('readwrite', s => s.delete(ref));
 
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-export const DEFAULTS = { reader: '', nusach: '', havara: 'israeli', asr: null, strict: 'normal', pron: 'note', mic: '', mode: 'review', model: null, show: 'auto', seen: false, told: false, lines: true, help: false, nikud: true, taamim: true, size: 46, speed: 1, auto: false };
+export const DEFAULTS = { reader: '', nusach: '', havara: 'israeli', asr: null, strict: 'normal', pron: 'note', mic: '', mode: 'review', model: null, voice: 'teacher', show: 'auto', seen: false, told: false, lines: true, help: false, nikud: true, taamim: true, size: 46, speed: 1, auto: false };
 export const settings = { ...DEFAULTS, ...get('kriah:settings', {}) };
 if (settings.asr === true) settings.asr = 'web'; // גרסה קודמת
 // mode: 'review' = חזרה על כל העליה ברצף, 'chunk' = לימוד קטע קטע
 // pron: 'note' = טעויות הגייה, ניקוד והטעמה רק מצוינות; אחרת רמת ההקפדה (easy, normal, hard)
+// voice: 'teacher' = המורה איפה שיש הקלטה שלו באתר, 'site' = תמיד ההקלטות מ-PocketTorah
 // model: 'full' = הבודק המדויק, 'fast' = המהיר, null = לפי המכשיר
 // asr: null = עוד לא נבחר, 'local' = מודל במחשב, 'web' = זיהוי הדיבור של הדפדפן, false = כבוי
 export const saveSettings = () => localStorage.setItem('kriah:settings', JSON.stringify(settings));

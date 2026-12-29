@@ -63,6 +63,11 @@ test('כל פרשה ברשימה: הטקסט, שורות הספר וההקלטו
     const torah = new Set(D.sections.filter(s => s.kind === 'torah').flatMap(s => Array.from({ length: s.v[1] - s.v[0] + 1 }, (_, i) => s.v[0] + i)));
     assert.equal(seen.size, [...torah].reduce((s, v) => s + D.verses[v].units.flatMap(H.scrollWords).length, 0), id);
     assert(vo.name && vo.source && vo.license, id); for (const ref in vo.notes || {}) assert(D.verses.some(v => v.ref === ref), ref);
+    if (vo.teacher) assert(vo.teacher.name && vo.teacher.dir);
+    for (const [ref, r] of Object.entries(vo.teacher?.verses || {})) {
+      const n = D.verses.find(v => v.ref === ref).units.length; assert(fs.existsSync(at(`voice/${vo.teacher.dir}/${r.f}`)), ref);
+      for (const k of ['desc', 'fast']) assert.equal(r[k].length, n); assert.equal(r.marks.length, n + 1); r.marks.forEach((m, i) => assert(m >= (i ? r.marks[i - 1] : 0) && m <= r.dur + 0.05, ref));
+    }
     for (const v of D.verses) {
       assert(v.units.at(-1).p.endsWith('\u05c3'), v.ref); for (const u of v.units) assert(H.trope(u).name !== 'בלי טעם', v.ref + ' ' + u.p);
       const r = vo.verses[v.ref]; assert(r, v.ref); assert(fs.existsSync(at(`voice/${id}/${r.f}`)), v.ref);

@@ -100,7 +100,8 @@ button.rec.on.main{background:var(--bad);border-color:var(--bad)}
 button.rec.on.main::before{background:#fff}
 button.fixw{font:30px/1.5 Chumash,serif;padding:0 14px;color:var(--bad)}
 .more{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;border-top:1px solid var(--line);padding-top:10px}
-.bar .more{width:100%}
+.bar .more,.bar .voices{width:100%}
+.voices{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .steps{margin:0 0 18px;padding-inline-start:1.4em;font-size:21px;display:grid;gap:8px}
 .meter{width:120px;height:10px;border-radius:5px;background:#d8dfe8;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--tekhelet)}
